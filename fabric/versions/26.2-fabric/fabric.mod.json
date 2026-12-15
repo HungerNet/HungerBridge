@@ -6,6 +6,7 @@
   "description": "HTTP bridge for Paper, Folia and Fabric servers",
   "authors": ["iFamished"],
   "license": "MIT",
+  "icon": "hungerbridge-icon.png",
   "environment": "server",
   "entrypoints": {
     "server": [
