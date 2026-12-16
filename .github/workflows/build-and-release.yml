@@ -95,10 +95,12 @@ jobs:
           - { loader: paper, minecraft: 26.1.2, target: 26.1.2-paper }
           - { loader: paper, minecraft: "26.2", target: 26.2-paper }
           - { loader: paper, minecraft: "26.3", target: 26.3-paper }
+          - { loader: paper, minecraft: "26.4", target: 26.4-paper }
           - { loader: fabric, minecraft: 1.21.11, target: 1.21.11-fabric }
           - { loader: fabric, minecraft: 26.1.2, target: 26.1.2-fabric }
           - { loader: fabric, minecraft: "26.2", target: 26.2-fabric }
           - { loader: fabric, minecraft: "26.3", target: 26.3-fabric }
+          - { loader: fabric, minecraft: "26.4", target: 26.4-fabric }
 
     steps:
       - uses: actions/checkout@v4
@@ -140,7 +142,12 @@ jobs:
       fail-fast: false
       matrix:
         server: [paper, purpur, folia, fabric]
-        minecraft: [1.21.11, 26.1.2, "26.2", "26.3"]
+        minecraft: [1.21.11, 26.1.2, "26.2", "26.3", "26.4"]
+        exclude:
+          - server: folia
+            minecraft: "26.4"
+          - server: purpur
+            minecraft: "26.4"
 
     steps:
       - uses: actions/checkout@v4

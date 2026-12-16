@@ -18,6 +18,7 @@ RCON.
 | 26.1.2 | ✅ | ✅ | ✅ | 25+ |
 | 26.2 | ✅ | ✅ (Folia beta) | ✅ | 25+ |
 | 26.3 | ✅ | ✅ (Folia alpha) | ✅ | 25+ |
+| 26.4 | ✅ | ⏳ | ✅ | 25+ |
 
 One jar per Minecraft version and loader family: the Paper jar runs on Paper, Purpur and
 Folia (the threading model is detected at runtime). Every cell is boot-tested in CI on a

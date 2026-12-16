@@ -18,13 +18,13 @@ autogen/HungerBridge/           config templates bundled into the jar; copied on
 ci/                             boot_test.py (real servers), publish_modrinth.py (releases)
 ```
 
-Targets: `1.21.11`, `26.1.2`, `26.2`, `26.3` × `paper`, `fabric` (8 jars). The Paper jar is
+Targets: `1.21.11`, `26.1.2`, `26.2`, `26.3`, `26.4` × `paper`, `fabric` (10 jars). The Paper jar is
 also the Purpur and Folia jar. Jars are named `HungerBridge-<loader>-<minecraft>-<version>.jar`;
 nothing depends on that name (releases are selected by Modrinth metadata).
 
 ## Requirements
 
-* JDK 25 to run Gradle (wrapper 9.7.0) and to compile 26.x targets.
+* JDK 25 to run Gradle (wrapper 9.9.0) and to compile 26.x targets.
 * JDK 21 for `common` and the 1.21.11 targets. Gradle must find both JDKs (standard
   locations, or `-Porg.gradle.java.installations.paths=<jdk21>,<jdk25>`; CI uses
   `-Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64`).
@@ -39,7 +39,8 @@ Select it with `HB_TARGET=<mc>-<loader>`; without it only `:common` is configure
 ```bash
 ./gradlew :common:test                                   # unit + in-process HTTP tests
 
-HB_TARGET=26.3-paper ./gradlew :paper:versions:26.3-paper:build     # → paper/versions/26.3-paper/build/libs/
+HB_TARGET=26.4-paper ./gradlew :paper:versions:26.4-paper:build     # → paper/versions/26.4-paper/build/libs/
+HB_TARGET=26.3-paper ./gradlew :paper:versions:26.3-paper:build
 HB_TARGET=1.21.11-fabric ./gradlew :fabric:versions:1.21.11-fabric:build
 ```
 
@@ -51,8 +52,8 @@ HB_TARGET=1.21.11-fabric ./gradlew :fabric:versions:1.21.11-fabric:build
 |---|---|
 | `test` | `./gradlew :common:test` |
 | `protocol` | starts `./gradlew :common:standaloneBridge` (the real HTTP stack with a fake game), runs HungerBridgePy's unit tests and its live suite against it |
-| `build` | the 8 targets; uploads each jar with `target.json` (`{"loader", "minecraft"}`) |
-| `boot` | Paper, Purpur, Folia and Fabric × 4 Minecraft versions: `ci/boot_test.py` downloads the real server, installs the jar, boots it and checks the console and the full live suite (below) |
+| `build` | the 10 targets; uploads each jar with `target.json` (`{"loader", "minecraft"}`) |
+| `boot` | Paper, Purpur, Folia and Fabric across the available Minecraft builds: `ci/boot_test.py` downloads the real server, installs the jar, boots it and checks the console and the full live suite (below); 26.4 Folia/Purpur builds are skipped until those distributions publish them |
 | `publish` | on push to `main` with `run: true` in `version.yaml`: `ci/publish_modrinth.py` publishes one Modrinth version per jar (needs the `MODRINTH_TOKEN` secret); versions that exist already are skipped |
 
 ## Runtime validation

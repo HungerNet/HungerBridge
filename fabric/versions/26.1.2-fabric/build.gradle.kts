@@ -25,6 +25,8 @@ dependencies {
 sourceSets {
     main {
         java.srcDir("../../src/main/java")
+        java.exclude("com/hungerbridge/fabric/mixin/ReloadableServerResourcesMixin.java")
+        java.exclude("com/hungerbridge/fabric/mixin/CommandsMixin.java")
         java.srcDir("../../compat/mc26/java") // version-specific seam (FabricCompat)
         resources.srcDir("../../src/main/resources")
     }

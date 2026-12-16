@@ -1,16 +1,8 @@
 run: true
-version: "5-alpha.2"
+version: "5-alpha.3"
 description: |
-  Dev 1:
-  - Protocol v2: native command feedback capture (show_console works on every loader)
-  - Structured log stream with resume, custom loggers, message normalization
-  - New console styling, Modrinth releases. See CHANGELOG.md and docs/migrating-to-5.md
-  - Matched version with HungerBridgePy
-  Dev 2:
-  - Update Modrinth publishing
-  Alpha 1:
-  - Move to Alpha
-  - Update workflow and publishing
-  Alpha 2:
-  - Added custom pixel art icon!
-  - Added `.gitignore`
+  Added support for:
+  - Paper 26.4
+  - Fabric 26.4
+  Gradle wrapper updated to `9.9.0`
+  > 26.4 builds for Purpur and Folia are not supported until they receive a proper stable build themselves.

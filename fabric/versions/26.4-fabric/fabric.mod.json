@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "hungerbridge",
+  "version": "${version}",
+  "name": "HungerBridge",
+  "description": "HTTP bridge for Paper, Folia and Fabric servers",
+  "authors": ["iFamished"],
+  "license": "MIT",
+  "icon": "hungerbridge-icon.png",
+  "environment": "server",
+  "entrypoints": {
+    "server": [
+      "com.hungerbridge.fabric.HungerBridgeFabric"
+    ]
+  },
+  "mixins": [
+    "hungerbridge.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.4",
+    "java": ">=25"
+  }
+}

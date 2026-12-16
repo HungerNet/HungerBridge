@@ -7,8 +7,10 @@ import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.log.BridgeLogger;
 import com.hungerbridge.common.log.PlatformLogAppender;
 import com.hungerbridge.common.security.TokenManager;
+import com.mojang.brigadier.CommandDispatcher;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.MinecraftServer;
 
 import java.nio.file.Path;
@@ -106,13 +108,21 @@ public final class HungerBridgeFabric implements DedicatedServerModInitializer {
         });
         bridgeServer.start();
         registerCommands(server);
+        FabricCompat.reloadCommands(server);
         LOG.info("Enabled (fabric, Minecraft " + config.getMinecraftVersion() + ", HungerBridge " + config.getVersion() + ")");
     }
 
     private static void registerCommands(MinecraftServer server) {
-        var dispatcher = server.getCommands().getDispatcher();
-        FabricCommandRegistrar.register(dispatcher, bridgeServer, CommandConstants.ROOT);
-        FabricCommandRegistrar.register(dispatcher, bridgeServer, CommandConstants.ALIAS);
+        var dispatcher = FabricCompat.dispatcher(server);
+        if (dispatcher == null) {
+            throw new IllegalStateException("HungerBridge command dispatcher was not initialized");
+        }
+        registerCapturedCommands(dispatcher);
+    }
+
+    public static void registerCapturedCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
+        FabricCommandRegistrar.register(dispatcher, () -> bridgeServer, CommandConstants.ROOT);
+        FabricCommandRegistrar.register(dispatcher, () -> bridgeServer, CommandConstants.ALIAS);
     }
 
     /** Called by the mixin when the server stops. */
