@@ -26,6 +26,16 @@ public final class FabricCompat {
     }
 
     public static CommandDispatcher<CommandSourceStack> dispatcher(MinecraftServer server) {
+        try {
+            Object commands = server.getCommands();
+            java.lang.reflect.Method getDispatcher = commands.getClass().getMethod("getDispatcher");
+            @SuppressWarnings("unchecked")
+            CommandDispatcher<CommandSourceStack> direct =
+                    (CommandDispatcher<CommandSourceStack>) getDispatcher.invoke(commands);
+            if (direct != null) return direct;
+        } catch (ReflectiveOperationException ignored) {
+            // 26.4 removed getDispatcher(); use the capture mixin fallback.
+        }
         return dispatcher;
     }
 
