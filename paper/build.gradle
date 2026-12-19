@@ -2,6 +2,28 @@ plugins {
     id 'java'
 }
 
-// Thin parent project. Each paper/versions/<mc>-paper project applies paperweight with its own
-// dev bundle and compiles paper/src/main/java; only the target selected via HB_TARGET
-// is included (see settings.gradle.kts).
+// Paper / Purpur / Folia plugin: one build for every supported Minecraft version. It uses only
+// the Paper API (no server internals), so no paperweight/dev bundle is needed.
+//
+// Compile against the OLDEST supported API. Newer Paper keeps binary compatibility with older
+// API, not the reverse: e.g. Adventure 5 (Paper 26.2+) changed TextComponent.Builder#build()'s
+// erasure, so classes compiled against 26.2+ fail on 1.21.11 with NoSuchMethodError, while
+// classes compiled against 1.21.11 still link on 26.2+ through Adventure's bridge method.
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+}
+
+dependencies {
+    compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    // Provided by the server (common's PlatformLogAppender is a Log4j appender).
+    compileOnly 'org.apache.logging.log4j:log4j-core:2.25.1'
+    implementation project(':common')
+}
+
+def pluginVersion = hungerBridgeVersion
+tasks.named('processResources') {
+    inputs.property('version', pluginVersion)
+    filesMatching('plugin.yml') { expand(version: pluginVersion) }
+}

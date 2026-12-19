@@ -1,0 +1,44 @@
+// Shared setup of a Fabric runtime (fabric/<variant>), applied after Loom.
+//
+// A variant compiles the shared Fabric sources (fabric/src/main/java) plus its own
+// src/main/java (FabricCompat, era-specific mixins) against one Minecraft version, and is
+// nested into the universal jar as META-INF/jars/hungerbridge-<variant>.jar. It does not
+// contain common: that lives in the root jar, which shares a class loader with nested mods.
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+dependencies {
+    compileOnly project(':common')
+}
+
+sourceSets {
+    main {
+        java.srcDir(rootProject.file('fabric/src/main/java'))
+    }
+}
+
+def modVersion = hungerBridgeVersion
+tasks.named('processResources') {
+    inputs.property('version', modVersion)
+    filesMatching('fabric.mod.json') { expand(version: modVersion) }
+}
+
+// The jar Fabric Loader runs: remapped to intermediary on obfuscated Minecraft, as compiled otherwise.
+def runtimeJar = tasks.names.contains('remapJar') ? tasks.named('remapJar') : tasks.named('jar')
+
+configurations {
+    fabricRuntime {
+        canBeConsumed = true
+        canBeResolved = false
+    }
+}
+artifacts {
+    fabricRuntime(runtimeJar)
+}
+
+base {
+    archivesName = "hungerbridge-${project.name}"
+}

@@ -18,15 +18,17 @@ RCON.
 | 26.1.2 | ✅ | ✅ | ✅ | 25+ |
 | 26.2 | ✅ | ✅ (Folia beta) | ✅ | 25+ |
 | 26.3 | ✅ | ✅ (Folia alpha) | ✅ | 25+ |
-| 26.4 | ✅ | ⏳ | ✅ | 25+ |
+| 26.4, 26.4.1 | ✅ | ⏳ | ✅ | 25+ |
 
-One jar per Minecraft version and loader family: the Paper jar runs on Paper, Purpur and
-Folia (the threading model is detected at runtime). Every cell is boot-tested in CI on a
-real server (see [BUILDING.md](BUILDING.md#ci)). Forge and NeoForge are not supported.
+**One jar for everything**: the same `HungerBridge-<version>.jar` goes into `plugins/` on
+Paper, Purpur and Folia (the threading model is detected at runtime) and into `mods/` on
+Fabric (Fabric Loader picks the matching Minecraft runtime inside it). Every cell is
+boot-tested in CI on a real server with that one jar (see [BUILDING.md](BUILDING.md#ci));
+⏳ = Folia has not published that version yet. Forge and NeoForge are not supported.
 
 ## Quick start
 
-1. Download the jar for your Minecraft version and loader from Modrinth, put it into
+1. Download the jar from Modrinth (the same file for every loader and version), put it into
    `plugins/` (Paper/Purpur/Folia) or `mods/` (Fabric) and start the server. Configuration
    is generated in `plugins/HungerBridge/` or `config/HungerBridge/`.
 2. Add a policy to `policies.yaml` if the shipped read-only `default` policy is not enough,

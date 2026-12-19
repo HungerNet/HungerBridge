@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "hungerbridge_mc26",
+  "version": "${version}",
+  "name": "HungerBridge runtime (Minecraft 26.x)",
+  "description": "Nested in HungerBridge; Fabric Loader loads it only on Minecraft 26.1.2 to 26.4.x.",
+  "license": "MIT",
+  "provides": ["hungerbridge_runtime"],
+  "environment": "server",
+  "entrypoints": {
+    "server": [
+      "com.hungerbridge.fabric.HungerBridgeFabric"
+    ]
+  },
+  "mixins": [
+    "hungerbridge-mc26.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.2",
+    "minecraft": ">=26.1.2 <26.5-",
+    "java": ">=25"
+  }
+}

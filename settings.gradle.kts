@@ -2,37 +2,30 @@ pluginManagement {
     repositories {
         gradlePluginPortal()
         maven("https://maven.fabricmc.net/")
-        maven("https://repo.papermc.io/repository/maven-public/")
+    }
+    plugins {
+        // One Loom for both Fabric variants: the remapping plugin for obfuscated Minecraft
+        // (1.21.11 and older) and the plain plugin for unobfuscated Minecraft (26.1+).
+        id("net.fabricmc.fabric-loom-remap") version "1.20.2"
+        id("net.fabricmc.fabric-loom") version "1.20.2"
     }
 }
 
 rootProject.name = "HungerBridge"
 
-// One Minecraft target is configured per invocation (each applies Loom or paperweight,
-// which are heavy). Select it with HB_TARGET=<mc>-<loader>, e.g. 26.3-paper or 26.3-fabric.
-// A bare version ("26.3") means Paper. Without a target only :common is configured,
-// which is enough for `./gradlew :common:test`.
-val raw = (System.getenv("HB_TARGET") ?: "").trim()
-val mc = raw.filter { it.isDigit() || it == '.' }.trim('.')
-val active = when {
-    mc.isEmpty() -> null
-    raw.contains("fabric") -> "$mc-fabric"
-    raw.contains("paper") || raw.all { it.isDigit() || it == '.' } -> "$mc-paper"
-    else -> null
-}
-
+// HungerBridge ships ONE jar (see build.gradle, task universalJar). Its parts:
+//   common        loader-independent core (HTTP API, auth, stream, config)
+//   paper         Paper / Purpur / Folia plugin, compiled once against the oldest supported Paper API
+//   fabric:mc1_21 Fabric runtime for obfuscated Minecraft (intermediary names, Loom remap)
+//   fabric:mc26   Fabric runtime for unobfuscated Minecraft 26.x (Mojang names)
+// The Fabric runtimes are nested jars; Fabric Loader picks the one matching the game.
+//
+// -Phb.commonOnly configures only :common (no Minecraft download), for its unit tests and
+// the standalone bridge.
 include("common")
 
-if (active != null) {
-    val loader = active.substringAfterLast('-')
-    val dir = file("$loader/versions/$active")
-    require(dir.isDirectory) {
-        "Unknown target '$active' (from HB_TARGET='$raw'). Available: " +
-            listOf("paper", "fabric").flatMap { l -> file("$l/versions").list()?.toList() ?: emptyList() }.sorted()
-    }
-    println("HungerBridge target: $active")
-    include(loader)
-    include("$loader:versions:$active")
-} else {
-    println("HungerBridge target: none (common only)")
+if (!providers.gradleProperty("hb.commonOnly").isPresent) {
+    include("paper")
+    include("fabric:mc1_21")
+    include("fabric:mc26")
 }

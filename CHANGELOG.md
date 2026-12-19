@@ -1,5 +1,25 @@
 # Changelog
 
+## 5-alpha.4: one universal jar
+
+### Changed
+* **One jar for every loader and Minecraft version.** `HungerBridge-<version>.jar` runs on
+  Paper, Purpur, Folia and Fabric across Minecraft 1.21.11, 26.1.2, 26.2, 26.3, 26.4 and
+  26.4.1, replacing the ten `HungerBridge-<loader>-<minecraft>-<version>.jar` files. The
+  Fabric side nests one runtime per Minecraft era (`hungerbridge_mc1_21`, `hungerbridge_mc26`)
+  and Fabric Loader loads the matching one; Paper/Purpur/Folia use the plugin at the jar's
+  top level. Behaviour, protocol and configuration are unchanged. See
+  [BUILDING.md](BUILDING.md#how-one-jar-serves-every-loader-and-version).
+* Modrinth: each release is one version listing all loaders and game versions.
+  HungerBridgePy's `findRelease` (and CalagoAPI's `installBridge`) select it unchanged.
+* Build: one `./gradlew build` produces the jar (no more `HB_TARGET`); the Paper plugin no
+  longer needs paperweight (it is compiled once against the oldest supported Paper API).
+* Fabric on 26.4 accepts Fabric Loader 0.19.2+ like every other version (the 26.4 jar
+  required 0.20.1 only because it was built against it).
+
+### Added
+* Minecraft 26.4.1 (Paper, Purpur, Fabric) and Purpur 26.4, all boot-tested.
+
 ## 5-alpha.1: protocol v2
 
 Breaking release; see [docs/migrating-to-5.md](docs/migrating-to-5.md). Clients:

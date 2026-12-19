@@ -2,13 +2,7 @@ plugins {
     id 'java'
 }
 
-java {
-    toolchain {
-        // common is embedded in every platform jar; Java 21 bytecode runs on all targets
-        // (Minecraft 1.21.11 requires Java 21, 26.x requires Java 25).
-        languageVersion = JavaLanguageVersion.of(21)
-    }
-}
+// Java 21 toolchain and bytecode (root build.gradle): common runs on every target.
 
 repositories {
     mavenCentral()
@@ -23,12 +17,14 @@ tasks.processResources {
 }
 
 dependencies {
-    // Provided at runtime by Paper/Folia (all three) and Minecraft/Fabric (gson, log4j);
-    // SnakeYAML is shaded into the Fabric jars.
+    // SnakeYAML is bundled into the universal jar (Minecraft does not ship it; on Paper the
+    // server's own copy takes precedence). Gson and Log4j are provided by every server.
     implementation 'org.yaml:snakeyaml:2.3'
-    implementation 'com.google.code.gson:gson:2.10.1'
-    implementation 'org.apache.logging.log4j:log4j-core:2.25.1'
+    compileOnly 'com.google.code.gson:gson:2.10.1'
+    compileOnly 'org.apache.logging.log4j:log4j-core:2.25.1'
 
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation 'org.apache.logging.log4j:log4j-core:2.25.1'
     testImplementation platform('org.junit:junit-bom:5.10.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -38,7 +34,7 @@ tasks.test {
     useJUnitPlatform()
     testLogging {
         events "failed"
-        exceptionFormat "full"
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
 

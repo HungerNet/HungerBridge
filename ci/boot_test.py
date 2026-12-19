@@ -1,6 +1,6 @@
 """Boot a real Minecraft server with a HungerBridge jar and verify it end to end.
 
-    python ci/boot_test.py --loader paper --minecraft 26.3 --jar build/HungerBridge-paper-26.3-5-alpha.1.jar \
+    python ci/boot_test.py --loader paper --minecraft 26.3 --jar build/libs/HungerBridge-5-alpha.1.jar \
         --java "$JAVA_HOME_25_X64/bin/java" --hungerbridgepy ../HungerBridgePy
 
 Steps: download the server (Paper/Folia: PaperMC Fill API, Purpur: Purpur API, Fabric:

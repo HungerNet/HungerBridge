@@ -12,8 +12,8 @@ on:
 
 env:
   # setup-java exports JAVA_HOME_<n>_X64; let Gradle toolchains use both JDKs
-  # (1.21.11 targets compile for Java 21, 26.x targets for Java 25).
-  GRADLE_TOOLCHAINS: -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 -Porg.gradle.java.installations.auto-download=false
+  # (Java 21: common, paper, fabric:mc1_21 and the tests; Java 25 reads Minecraft 26 for fabric:mc26).
+  GRADLE_TOOLCHAINS: -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 -Dorg.gradle.java.installations.auto-download=false
 
 jobs:
   test:
@@ -32,7 +32,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Test
-        run: ./gradlew :common:test --no-daemon --stacktrace $GRADLE_TOOLCHAINS
+        run: ./gradlew :common:test -Phb.commonOnly --no-daemon --stacktrace $GRADLE_TOOLCHAINS
 
       - name: Upload test reports
         if: always()
@@ -67,7 +67,7 @@ jobs:
 
       - name: Start standalone bridge (real HTTP stack, fake game backend)
         run: |
-          ./gradlew :common:standaloneBridge --no-daemon $GRADLE_TOOLCHAINS -Phb.standalone.port=19130 > bridge.log 2>&1 &
+          ./gradlew :common:standaloneBridge -Phb.commonOnly --no-daemon $GRADLE_TOOLCHAINS -Phb.standalone.port=19130 > bridge.log 2>&1 &
           for i in $(seq 1 240); do grep -q '^PICKUP_URL=' bridge.log && break; sleep 1; done
           grep -m1 '^PICKUP_URL=' bridge.log | cut -d= -f2- > pickup.txt
           test -s pickup.txt || (cat bridge.log; exit 1)
@@ -84,24 +84,8 @@ jobs:
         run: cat bridge.log || true
 
   build:
-    name: Build ${{ matrix.target }}
+    name: Build the universal jar
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        include:
-          - { loader: paper, minecraft: 1.21.11, target: 1.21.11-paper }
-          - { loader: paper, minecraft: 26.1.2, target: 26.1.2-paper }
-          - { loader: paper, minecraft: "26.2", target: 26.2-paper }
-          - { loader: paper, minecraft: "26.3", target: 26.3-paper }
-          - { loader: paper, minecraft: "26.4", target: 26.4-paper }
-          - { loader: fabric, minecraft: 1.21.11, target: 1.21.11-fabric }
-          - { loader: fabric, minecraft: 26.1.2, target: 26.1.2-fabric }
-          - { loader: fabric, minecraft: "26.2", target: 26.2-fabric }
-          - { loader: fabric, minecraft: "26.3", target: 26.3-fabric }
-          - { loader: fabric, minecraft: "26.4", target: 26.4-fabric }
-
     steps:
       - uses: actions/checkout@v4
 
@@ -115,22 +99,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build
-        env:
-          HB_TARGET: ${{ matrix.target }}
         run: |
           export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx6g"
-          ./gradlew :${{ matrix.loader }}:versions:${{ matrix.target }}:build --no-daemon --stacktrace $GRADLE_TOOLCHAINS
+          ./gradlew build --no-daemon --stacktrace $GRADLE_TOOLCHAINS
 
       - name: Stage jar with its release metadata
         run: |
           mkdir -p staged
-          cp ${{ matrix.loader }}/versions/${{ matrix.target }}/build/libs/HungerBridge-*.jar staged/
-          rm -f staged/*-sources.jar staged/*-dev.jar
-          echo '{"loader": "${{ matrix.loader }}", "minecraft": "${{ matrix.minecraft }}"}' > staged/target.json
+          cp build/libs/HungerBridge-*.jar build/libs/target.json staged/
+          ls -l staged
 
       - uses: actions/upload-artifact@v4
         with:
-          name: jar-${{ matrix.target }}
+          name: universal-jar
           path: staged/
           if-no-files-found: error
 
@@ -141,13 +122,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Every entry of hungerbridge.minecraftVersions (gradle.properties) on every server
+        # that publishes it. All cells test the same universal jar.
         server: [paper, purpur, folia, fabric]
-        minecraft: [1.21.11, 26.1.2, "26.2", "26.3", "26.4"]
+        minecraft: [1.21.11, 26.1.2, "26.2", "26.3", "26.4", "26.4.1"]
         exclude:
+          # Folia has no 26.4.x build yet.
           - server: folia
             minecraft: "26.4"
-          - server: purpur
-            minecraft: "26.4"
+          - server: folia
+            minecraft: "26.4.1"
 
     steps:
       - uses: actions/checkout@v4
@@ -170,7 +154,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: jar-${{ matrix.minecraft }}-${{ matrix.server == 'fabric' && 'fabric' || 'paper' }}
+          name: universal-jar
           path: jar/
 
       - name: Boot test (real server, console assertions, live suite)
@@ -245,18 +229,20 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.version.outputs.run == 'true'
         with:
-          pattern: jar-*
+          name: universal-jar
           path: release/
 
       - name: Publish to Modrinth
         if: steps.version.outputs.run == 'true' && steps.version.outputs.publish_modrinth == 'true'
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          # Via env, not inlined into the script: backticks in the description would run as commands.
+          DESCRIPTION: ${{ steps.version.outputs.description }}
         run: |
           python ci/publish_modrinth.py \
             --version "${{ steps.version.outputs.version }}" \
             --type "${{ steps.version.outputs.release_type }}" \
-            --description "${{ steps.version.outputs.description }}" \
+            --description "$DESCRIPTION" \
             --artifacts release/
 
       - name: Create GitHub Release
@@ -267,6 +253,6 @@ jobs:
           name: HungerBridge ${{ steps.version.outputs.version }}
           body: ${{ steps.version.outputs.description }}
 
-          files: release/**/*.jar
+          files: release/*.jar
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

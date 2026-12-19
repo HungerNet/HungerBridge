@@ -1,48 +1,81 @@
 # Building and validating HungerBridge
 
+HungerBridge ships **one jar** for Paper, Purpur, Folia and Fabric on every supported
+Minecraft version (1.21.11, 26.1.2, 26.2, 26.3, 26.4, 26.4.1).
+
 ## Layout
 
 ```
-common/                         loader-independent core + tests
+common/                 loader-independent core + tests
   http/        endpoint handlers (protocol v2)
   stream/      LogEvent, LogDistributor (ring, epoch/seq, subscriptions), StreamConnection
   log/         BridgeLogger (Log4j, all loaders), LineFormat, MessageNormalizer, PlatformLogAppender
   message/     BridgeMessage: the /hb output model rendered by each loader
-paper/src/main/java             Paper/Purpur/Folia plugin (CapturingSender via Bukkit.createCommandSender,
-                                PaperMessages, PlatformScheduler for Folia)
-paper/versions/<mc>-paper/      per-version build (paperweight userdev dev bundle) + plugin.yml
-fabric/src/main/java            Fabric mod (CapturingCommandSource, FabricMessages, mixin hooks)
-fabric/compat/mc1_21|mc26/java  tiny per-era seam (FabricCompat) for API differences
-fabric/versions/<mc>-fabric/    per-version build (Loom) + fabric.mod.json
-autogen/HungerBridge/           config templates bundled into the jar; copied only when missing
-ci/                             boot_test.py (real servers), publish_modrinth.py (releases)
+paper/                  Paper/Purpur/Folia plugin (CapturingSender via Bukkit.createCommandSender,
+                        PaperMessages, PlatformScheduler for Folia) + plugin.yml
+fabric/
+  fabric.mod.json       root Fabric mod "hungerbridge" (no code; nests the runtimes below)
+  src/main/java         Fabric code shared by every runtime (CapturingCommandSource,
+                        FabricMessages, MinecraftServerMixin, ...)
+  variant.gradle        shared build setup of a runtime
+  mc1_21/               runtime for Minecraft 1.21.11 (obfuscated; remapped to intermediary)
+  mc26/                 runtime for Minecraft 26.1.2 - 26.4.x (Mojang names), incl. CommandsMixin
+                        and MinecraftVersionMixinPlugin (per-version mixin gating)
+autogen/HungerBridge/   config templates bundled into the jar; copied only when missing
+ci/                     boot_test.py (real servers), publish_modrinth.py (releases)
 ```
 
-Targets: `1.21.11`, `26.1.2`, `26.2`, `26.3`, `26.4` × `paper`, `fabric` (10 jars). The Paper jar is
-also the Purpur and Folia jar. Jars are named `HungerBridge-<loader>-<minecraft>-<version>.jar`;
-nothing depends on that name (releases are selected by Modrinth metadata).
+## How one jar serves every loader and version
+
+```
+HungerBridge-<version>.jar
+├── com/hungerbridge/common/**, org/yaml/snakeyaml/**    shared core (SnakeYAML bundled)
+├── com/hungerbridge/paper/**, plugin.yml                Paper / Purpur / Folia
+├── fabric.mod.json, hungerbridge-icon.png               Fabric container mod "hungerbridge"
+└── META-INF/jars/
+    ├── hungerbridge-mc1_21.jar   Fabric runtime, depends on minecraft ~1.21.11
+    └── hungerbridge-mc26.jar     Fabric runtime, depends on minecraft >=26.1.2 <26.5
+```
+
+* **Paper family**: reads `plugin.yml` and loads the top-level classes; it never looks at the
+  Fabric files. The plugin is compiled once against the **oldest** supported Paper API
+  (`api-version: '1.21.11'`): newer Paper stays binary compatible with older API, not the
+  reverse (Adventure 5 in Paper 26.2+ changed method erasures). The manifest declares
+  `paperweight-mappings-namespace: mojang`, so Paper does not remap the plugin.
+* **Fabric**: the root `fabric.mod.json` nests one jar per Minecraft *era* (a range whose
+  compiled code is identical). Nested mods load only "if possible", so Fabric Loader loads
+  exactly the runtime whose `minecraft` dependency matches and skips the others. The root
+  mod requires `hungerbridge_runtime` (provided by every runtime), so an unsupported
+  Minecraft version fails at startup with Loader's "Incompatible mods" message instead of
+  loading silently. Runtimes contain only Fabric code; they use `common` from the root jar
+  (all Fabric mods share one class loader). Production Fabric never remaps mods, so the
+  intermediary-named 1.21.11 classes and the Mojang-named 26.x classes coexist safely: only
+  the selected runtime is ever on the class path.
+* The root `fabric.mod.json`'s `jars` list and `minecraft` ranges are generated from the
+  runtimes at build time (`build.gradle`, task `universalJar`).
+
+All bytecode is Java 21, so the jar loads on Java 21 (Minecraft 1.21.11) and Java 25 (26.x).
 
 ## Requirements
 
-* JDK 25 to run Gradle (wrapper 9.9.0) and to compile 26.x targets.
-* JDK 21 for `common` and the 1.21.11 targets. Gradle must find both JDKs (standard
-  locations, or `-Porg.gradle.java.installations.paths=<jdk21>,<jdk25>`; CI uses
-  `-Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64`).
-* On Windows, keep the Gradle user home on a short path (paperweight exceeds `MAX_PATH`
-  otherwise) and the checkout out of OneDrive (it locks `build/` files).
+* JDK 25 to run Gradle (wrapper 9.9.0) and to compile `fabric:mc26` (it reads Minecraft 26's
+  class files); JDK 21 for everything else. Gradle must find both JDKs (standard locations,
+  or `-Dorg.gradle.java.installations.paths=<jdk21>,<jdk25>`; CI uses
+  `-Dorg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64`).
+* About 3 GB of Gradle heap (two Loom projects in one build; set in `gradle.properties`).
+* On Windows, keep the checkout out of OneDrive if it locks `build/` files.
 
-## Selecting a target
-
-One Minecraft target is configured per Gradle invocation (Loom and paperweight are heavy).
-Select it with `HB_TARGET=<mc>-<loader>`; without it only `:common` is configured.
+## Building
 
 ```bash
-./gradlew :common:test                                   # unit + in-process HTTP tests
-
-HB_TARGET=26.4-paper ./gradlew :paper:versions:26.4-paper:build     # → paper/versions/26.4-paper/build/libs/
-HB_TARGET=26.3-paper ./gradlew :paper:versions:26.3-paper:build
-HB_TARGET=1.21.11-fabric ./gradlew :fabric:versions:1.21.11-fabric:build
+./gradlew build                          # tests + build/libs/HungerBridge-<version>.jar + target.json
+./gradlew universalJar                   # just the jar
+./gradlew :common:test -Phb.commonOnly   # unit + in-process HTTP tests, without Minecraft
 ```
+
+`-Phb.commonOnly` configures only `:common` (no Minecraft download, no Loom); CI uses it for
+the unit and protocol jobs. `build/libs/target.json` holds the release metadata
+(`loaders`, `game_versions` from `hungerbridge.minecraftVersions` in `gradle.properties`).
 
 ## CI
 
@@ -50,11 +83,11 @@ HB_TARGET=1.21.11-fabric ./gradlew :fabric:versions:1.21.11-fabric:build
 
 | Job | What it runs |
 |---|---|
-| `test` | `./gradlew :common:test` |
+| `test` | `./gradlew :common:test -Phb.commonOnly` |
 | `protocol` | starts `./gradlew :common:standaloneBridge` (the real HTTP stack with a fake game), runs HungerBridgePy's unit tests and its live suite against it |
-| `build` | the 10 targets; uploads each jar with `target.json` (`{"loader", "minecraft"}`) |
-| `boot` | Paper, Purpur, Folia and Fabric across the available Minecraft builds: `ci/boot_test.py` downloads the real server, installs the jar, boots it and checks the console and the full live suite (below); 26.4 Folia/Purpur builds are skipped until those distributions publish them |
-| `publish` | on push to `main` with `run: true` in `version.yaml`: `ci/publish_modrinth.py` publishes one Modrinth version per jar (needs the `MODRINTH_TOKEN` secret); versions that exist already are skipped |
+| `build` | `./gradlew build`; uploads the universal jar with `target.json` |
+| `boot` | the **same jar** on Paper, Purpur, Folia and Fabric for every supported Minecraft version: `ci/boot_test.py` downloads the real server, installs the jar, boots it and checks the console and the full live suite (below). Folia 26.4.x is skipped until Folia publishes it |
+| `publish` | on push to `main` with `run: true` in `version.yaml`: `ci/publish_modrinth.py` publishes one Modrinth version listing all loaders and game versions (needs the `MODRINTH_TOKEN` secret; an existing version number is skipped) and creates the GitHub release with the jar |
 
 ## Runtime validation
 
@@ -63,7 +96,7 @@ HB_TARGET=1.21.11-fabric ./gradlew :fabric:versions:1.21.11-fabric:build
 ```bash
 pip install -e ../HungerBridgePy
 python ci/boot_test.py --loader fabric --minecraft 26.3 \
-    --jar fabric/versions/26.3-fabric/build/libs/HungerBridge-fabric-26.3-5-alpha.1.jar \
+    --jar build/libs/HungerBridge-<version>.jar \
     --java /path/to/jdk25/bin/java --hungerbridgepy ../HungerBridgePy
 ```
 
@@ -78,16 +111,23 @@ stream resume after a disconnect, error handling and rate limiting.
 Without a Minecraft server, use the standalone bridge:
 
 ```bash
-./gradlew :common:standaloneBridge -Phb.standalone.port=19130    # prints PICKUP_URL=...
+./gradlew :common:standaloneBridge -Phb.commonOnly -Phb.standalone.port=19130   # prints PICKUP_URL=...
 HB_PICKUP_URL=... HB_EXPECT_PLATFORM=standalone pytest -m live tests/test_live.py   # in HungerBridgePy
 ```
 
 ## Adding a Minecraft version
 
-1. Copy the newest `paper/versions/<mc>-paper` and `fabric/versions/<mc>-fabric`, update
-   the dev bundle / `minecraft(...)` coordinates, `api-version` and the `"minecraft"` range
-   in `fabric.mod.json`.
-2. Add the targets to the `build` matrix and the version to the `boot` matrix.
-3. Build. Put Minecraft API differences behind `FabricCompat` (`fabric/compat/...`); the
-   mixin targets `MinecraftServer#tickChildren`, `stopServer` and `reloadResources`, and
-   mixin failures only show up at runtime, which the `boot` job catches.
+1. Add it to `hungerbridge.minecraftVersions` (`gradle.properties`) and to the `boot`
+   matrix in the workflow.
+2. **Paper**: nothing, as long as the Paper API keeps binary compatibility (the boot job
+   checks). `api-version` stays the oldest supported version.
+3. **Fabric**, same era (the existing runtime's classes still link and its mixin targets
+   exist): widen the runtime's `minecraft` range in
+   `fabric/<runtime>/src/main/resources/fabric.mod.json` (the root mod picks it up). If a
+   mixin target only exists from (or until) the new version, gate it in
+   `MinecraftVersionMixinPlugin`; for other API differences use the runtime's `FabricCompat`.
+4. **Fabric**, new era (compiled code differs, e.g. a mapping or signature change): copy
+   `fabric/mc26` to `fabric/<new>` with its own Minecraft version, `FabricCompat` and
+   non-overlapping `minecraft` range, and `include("fabric:<new>")` in
+   `settings.gradle.kts`. The root jar nests it automatically.
+5. Build and run the boot matrix; mixin failures only show up at runtime.

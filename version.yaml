@@ -1,8 +1,10 @@
 run: true
-version: "5-alpha.3"
+version: "5-alpha.4"
 description: |
+  One universal jar: the same `HungerBridge-5-alpha.4.jar` now runs on Paper, Purpur, Folia and Fabric
+  across Minecraft 1.21.11, 26.1.2, 26.2, 26.3, 26.4 and 26.4.1.
   Added support for:
-  - Paper 26.4
-  - Fabric 26.4
-  Gradle wrapper updated to `9.9.0`
-  > 26.4 builds for Purpur and Folia are not supported until they receive a proper stable build themselves.
+  - Minecraft 26.4.1 (Paper, Purpur, Fabric)
+  - Purpur 26.4
+  Fabric 26.4 now accepts Fabric Loader 0.19.2+.
+  > Folia 26.4.x is not supported until Folia publishes a build for it.

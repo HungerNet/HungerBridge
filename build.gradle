@@ -7,10 +7,12 @@ buildscript {
     }
 }
 
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 import org.yaml.snakeyaml.Yaml
 
 plugins {
-    id 'java'
+    id 'base'
 }
 
 def versionYaml = new Yaml().load(file("version.yaml").text)
@@ -24,23 +26,122 @@ allprojects {
     ext.hungerBridgeVersion = hungerBridgeVersion
 }
 
+// Everything targets Java 21 bytecode: Minecraft 1.21.11 runs on Java 21, 26.x on Java 25.
+// fabric:mc26 compiles with a Java 25 toolchain (to read Minecraft 26's class files) but still
+// emits Java 21 bytecode.
 subprojects {
-    apply plugin: 'java'
+    plugins.withType(JavaPlugin).configureEach {
+        java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+        tasks.withType(JavaCompile).configureEach {
+            options.release = 21
+            options.encoding = 'UTF-8'
+        }
+    }
+}
 
-    java {
-        toolchain {
-            languageVersion = JavaLanguageVersion.of(21)
+// ---------------------------------------------------------------------------------------------
+// The universal jar: one file for Paper, Purpur, Folia and Fabric on every supported version.
+//
+//   /                          common + SnakeYAML + Paper classes, plugin.yml   (Paper family)
+//   fabric.mod.json            root Fabric mod "hungerbridge": no code, nests the runtimes below
+//   META-INF/jars/<variant>.jar one Fabric runtime per Minecraft era; Fabric Loader loads the one
+//                              whose "minecraft" dependency matches the game and ignores the rest
+//
+// Paper never looks at the Fabric files; Fabric never loads the Paper classes. The nested
+// runtimes use common from the root jar (all Fabric mods share one class loader).
+// ---------------------------------------------------------------------------------------------
+
+if (findProject(':paper') != null) {
+    def fabricVariants = subprojects.findAll { it.parent?.path == ':fabric' }.sort { it.name }
+
+    repositories {
+        mavenCentral()
+    }
+
+    configurations {
+        // paper's runtime classpath: paper + common + SnakeYAML (Gson/Log4j come from the server)
+        universalClasses {
+            canBeConsumed = false
+            attributes {
+                attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+                attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+                attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+                attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling, Bundling.EXTERNAL))
+            }
+        }
+        fabricRuntimes {
+            canBeConsumed = false
         }
     }
 
-    // Per-target projects are named "<minecraft>-<loader>" (e.g. 26.2-paper). Their jars are
-    // released as HungerBridge-<loader>-<minecraft>-<version>.jar, which is self-describing in
-    // plugins/ or mods/ and is the format HungerBridgePy's release finder (hungerbridge.releases)
-    // looks for.
-    def target = project.name =~ /^(\d+\.\d+(?:\.\d+)?)-(paper|fabric)$/
-    if (target.matches()) {
-        base {
-            archivesName = "HungerBridge-${target.group(2)}-${target.group(1)}"
+    dependencies {
+        universalClasses project(':paper')
+        fabricVariants.each { fabricRuntimes project(path: it.path, configuration: 'fabricRuntime') }
+    }
+
+    // Root fabric.mod.json: the nested jar list and the supported Minecraft ranges are taken
+    // from the variants, so adding a variant needs no edit here.
+    def nestedJars = fabricVariants.collect { [file: "META-INF/jars/hungerbridge-${it.name}.jar".toString()] }
+    def minecraftRanges = fabricVariants.collect {
+        def range = new JsonSlurper().parse(it.file('src/main/resources/fabric.mod.json')).depends.minecraft
+        range instanceof List ? range : [range]
+    }.flatten()
+
+    def universalJar = tasks.register('universalJar', Jar) {
+        group = 'build'
+        description = 'Assembles the universal HungerBridge jar (Paper, Purpur, Folia and Fabric).'
+        archiveBaseName = 'HungerBridge'
+        archiveVersion = hungerBridgeVersion
+        destinationDirectory = layout.buildDirectory.dir('libs')
+        duplicatesStrategy = DuplicatesStrategy.FAIL
+
+        manifest {
+            attributes(
+                    'Implementation-Title': 'HungerBridge',
+                    'Implementation-Version': hungerBridgeVersion,
+                    // Paper: the plugin uses only the Paper API and is not Spigot-mapped, so the
+                    // server must not run its plugin remapper over it.
+                    'paperweight-mappings-namespace': 'mojang',
+            )
+        }
+
+        // zipTree() hides the build dependency on the jars; declaring the configuration as an
+        // input restores it (and makes the task re-run when they change).
+        def classJars = configurations.universalClasses
+        inputs.files(classJars).withNormalizer(ClasspathNormalizer)
+        from({ classJars.collect { zipTree(it) } }) {
+            exclude 'META-INF/MANIFEST.MF', 'META-INF/versions/**', 'module-info.class'
+        }
+
+        def fabricMetadata = [version: hungerBridgeVersion,
+                              jars: JsonOutput.toJson(nestedJars),
+                              minecraft: JsonOutput.toJson(minecraftRanges)]
+        inputs.properties(fabricMetadata)
+        from('fabric') {
+            include 'fabric.mod.json', 'hungerbridge-icon.png'
+            filesMatching('fabric.mod.json') { expand(fabricMetadata) }
+        }
+
+        into('META-INF/jars') {
+            from(configurations.fabricRuntimes)
+            rename { String name -> name.replaceFirst(/^(hungerbridge-mc[0-9_]+).*\.jar$/, '$1.jar') }
         }
     }
+
+    // Release metadata (one Modrinth version for every loader and game version), next to the jar.
+    def supportedMinecraft = providers.gradleProperty('hungerbridge.minecraftVersions').get().split(',')*.trim()
+    def releaseMetadata = tasks.register('releaseMetadata') {
+        group = 'build'
+        description = 'Writes build/libs/target.json: the loaders and game versions of the universal jar.'
+        def out = layout.buildDirectory.file('libs/target.json')
+        def json = JsonOutput.prettyPrint(JsonOutput.toJson([
+                loaders      : ['paper', 'purpur', 'folia', 'fabric'],
+                game_versions: supportedMinecraft,
+        ]))
+        inputs.property('json', json)
+        outputs.file(out)
+        doLast { out.get().asFile.text = json + '\n' }
+    }
+
+    tasks.named('assemble') { dependsOn universalJar, releaseMetadata }
 }

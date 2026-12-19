@@ -47,3 +47,4 @@ boot*/
 .qoder
 
 .cache-proxy
+__pycache__/

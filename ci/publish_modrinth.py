@@ -1,13 +1,14 @@
-"""Publish the built HungerBridge jars to Modrinth (the only release channel).
+"""Publish the universal HungerBridge jar to Modrinth (the only release channel).
 
     MODRINTH_TOKEN=... python ci/publish_modrinth.py --version 5-alpha.1 --type alpha --description "Alpha 1 release" --artifacts release/
 
-``--artifacts`` contains one directory per build target, each with the jar and the
-``target.json`` written by the build job: ``{"loader": "paper", "minecraft": "26.3"}``.
-Loaders and game versions come from that metadata, never from file names. Each jar becomes
-one Modrinth version (paper jars: loaders paper, purpur, folia; fabric jars: fabric). A
-version that already exists for the same loaders and game version is skipped, so the job
-can be re-run. ``--dry-run`` prints what would be uploaded without a token.
+``--artifacts`` contains the jar and the ``target.json`` written by the build
+(``./gradlew build`` -> ``build/libs/``): ``{"loaders": [...], "game_versions": [...]}``.
+Loaders and game versions come from that metadata, never from file names. The jar becomes
+ONE Modrinth version listing every loader (paper, purpur, folia, fabric) and every supported
+Minecraft version; HungerBridgePy's ``findRelease`` selects it by that metadata. If a version
+with this version number already exists, nothing is uploaded, so the job can be re-run.
+``--dry-run`` prints what would be uploaded without a token.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import json
 import os
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -25,9 +25,6 @@ from pathlib import Path
 API = "https://api.modrinth.com/v2"
 PROJECT_ID = "LYkoD1S0"   # https://modrinth.com/project/hungerbridge
 USER_AGENT = "HungerBridge-CI-release/1.0 (+https://github.com/HungerNet/HungerBridge)"
-LOADERS = {"paper": ["paper", "purpur", "folia"], "fabric": ["fabric"]}
-NAMES = {"paper": "Paper/Purpur/Folia", "fabric": "Fabric"}
-
 
 
 def request(method: str, url: str, token: str = None, body: bytes = None, content_type: str = None):
@@ -44,9 +41,8 @@ def request(method: str, url: str, token: str = None, body: bytes = None, conten
         raise SystemExit(f"Modrinth {method} {url}: HTTP {error.code}: {error.read().decode(errors='replace')[:500]}")
 
 
-def exists(version: str, loaders: list, minecraft: str) -> bool:
-    query = urllib.parse.urlencode({"loaders": json.dumps(loaders), "game_versions": json.dumps([minecraft])})
-    return any(v["version_number"] == version for v in request("GET", f"{API}/project/{PROJECT_ID}/version?{query}"))
+def exists(version: str) -> bool:
+    return any(v["version_number"] == version for v in request("GET", f"{API}/project/{PROJECT_ID}/version"))
 
 
 def multipart(data: dict, jar: Path):
@@ -77,41 +73,35 @@ def main() -> int:
     token = os.environ.get("MODRINTH_TOKEN")
     if not token and not args.dry_run:
         raise SystemExit("MODRINTH_TOKEN is not set (repository secret)")
-    changelog = args.description
-    targets = sorted(args.artifacts.glob("*/target.json"))
-    if not targets:
-        raise SystemExit(f"no target.json found under {args.artifacts}")
-
-    for meta_file in targets:
-        meta = json.loads(meta_file.read_text())
-        jars = [j for j in meta_file.parent.glob("*.jar") if not j.name.endswith(("-sources.jar", "-dev.jar"))]
-        if len(jars) != 1:
-            raise SystemExit(f"{meta_file.parent}: expected exactly one jar, found {[j.name for j in jars]}")
-        loaders = LOADERS[meta["loader"]]
-        data = {
-            "project_id": PROJECT_ID,
-            "name": f"HungerBridge {args.version} ({NAMES[meta['loader']]} {meta['minecraft']})",
-            "version_number": args.version,
-            "changelog": changelog,
-            "dependencies": [],
-            "game_versions": [meta["minecraft"]],
-            "version_type": args.type,
-            "loaders": loaders,
-            "featured": False,
-            "status": "listed",
-            "file_parts": ["file"],
-            "primary_file": "file",
-        }
-        label = f"{meta['loader']} {meta['minecraft']} ({jars[0].name})"
-        if args.dry_run:
-            print(f"would publish {label}: {json.dumps({k: v for k, v in data.items() if k != 'changelog'})}")
-            continue
-        if exists(args.version, loaders, meta["minecraft"]):
-            print(f"skip {label}: {args.version} is already on Modrinth")
-            continue
-        body, content_type = multipart(data, jars[0])
-        created = request("POST", f"{API}/version", token, body, content_type)
-        print(f"published {label}: https://modrinth.com/project/hungerbridge/version/{created['id']}")
+    meta = json.loads((args.artifacts / "target.json").read_text())
+    loaders, game_versions = meta["loaders"], meta["game_versions"]
+    jars = [j for j in args.artifacts.glob("*.jar") if not j.name.endswith(("-sources.jar", "-dev.jar"))]
+    if len(jars) != 1:
+        raise SystemExit(f"{args.artifacts}: expected exactly one jar, found {[j.name for j in jars]}")
+    data = {
+        "project_id": PROJECT_ID,
+        "name": f"HungerBridge {args.version}",
+        "version_number": args.version,
+        "changelog": args.description,
+        "dependencies": [],
+        "game_versions": game_versions,
+        "version_type": args.type,
+        "loaders": loaders,
+        "featured": False,
+        "status": "listed",
+        "file_parts": ["file"],
+        "primary_file": "file",
+    }
+    label = f"{jars[0].name} ({', '.join(loaders)}; Minecraft {', '.join(game_versions)})"
+    if args.dry_run:
+        print(f"would publish {label}: {json.dumps({k: v for k, v in data.items() if k != 'changelog'})}")
+        return 0
+    if exists(args.version):
+        print(f"skip {label}: {args.version} is already on Modrinth")
+        return 0
+    body, content_type = multipart(data, jars[0])
+    created = request("POST", f"{API}/version", token, body, content_type)
+    print(f"published {label}: https://modrinth.com/project/hungerbridge/version/{created['id']}")
     return 0
 
 
