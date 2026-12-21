@@ -9,8 +9,6 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 
-import java.util.List;
-
 /**
  * Minecraft 26.x implementation of the version seam (selected by the version build script).
  * 26.1 replaced the level day-time counter with world clocks.
@@ -74,14 +72,6 @@ public final class FabricCompat {
             return (long) type.getMethod("getLong", CommandContext.class, String.class).invoke(null, context, name);
         } catch (ReflectiveOperationException ignored) {
             return LongArgumentType.getLong(context, name);
-        }
-    }
-
-    public static void reloadCommands(MinecraftServer server) {
-        try {
-            MinecraftServer.class.getMethod("reloadResources", java.util.Collection.class).invoke(server, List.of());
-        } catch (ReflectiveOperationException ignored) {
-            // Older 26.x targets have no reloadResources(Collection) API.
         }
     }
 

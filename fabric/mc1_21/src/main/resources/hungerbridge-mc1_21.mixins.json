@@ -3,7 +3,8 @@
   "package": "com.hungerbridge.fabric.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "MinecraftServerMixin"
+    "MinecraftServerMixin",
+    "CommandSourceStackAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

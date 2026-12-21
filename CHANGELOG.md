@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Security
+* **Fabric: a command block could mint tokens with `/hb`** ([#7](https://github.com/HungerNet/HungerBridge/issues/7)).
+  The command was "console only" by checking that the source had no entity, which a command
+  block also passes, so an operator of level 2 could create, rotate, revoke or remove tokens
+  and reload the configuration. `/hb` and `/hungerbridge` now work the same way as on Paper:
+  the command requires owner permissions (so non-operators, command blocks and functions
+  cannot use it or see it in their command tree), and it then runs only for the server console
+  or RCON (operator players get "can only be used from the server console"). Paper, Purpur
+  and Folia were not affected. The CI boot test now checks that a command block cannot create
+  a token.
+
+### Fixed
+* **Fabric 26.x unloaded every data pack at startup**, so `/locate structure ancient_city`
+  logged `No starting jigsaw minecraft:city_anchor found in start pool
+  minecraft:ancient_city/city_center` (and structure templates, loot tables, recipes,
+  tags and functions from data packs were missing). Root cause: on its first tick HungerBridge
+  called `MinecraftServer#reloadResources(List.of())` to "refresh commands"; vanilla builds
+  the new resource manager from exactly the pack ids it is given, so the reload ran with no
+  packs at all, not even `vanilla`. The call was never needed (the `/hb` commands are
+  registered before any player joins) and is removed. The CI boot test now runs
+  `locate structure minecraft:ancient_city` on every loader and version and fails on that error.
+
 ## 5-alpha.4: one universal jar
 
 ### Changed

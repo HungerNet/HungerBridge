@@ -12,9 +12,12 @@ wait for "Done", then over the real server console:
 3. ``runCommand("seed", show_console=True)``: the feedback must appear;
 4. ``log(level="CUSTOMLEVEL", thread="CustomThread", logger="CustomLogger")``: the console
    line has the loader's layout with ``[CustomLogger]``;
-5. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
+5. ``locate structure minecraft:ancient_city``: no "No starting jigsaw" error, i.e. the
+   world's data packs (structure templates) are still loaded with HungerBridge enabled;
+6. a command block running ``hb token create`` must not create a token (/hb is console only);
+7. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
    the server, which also checks streaming, resume, normalization and errors;
-6. stop the server with the ``stop`` console command.
+8. stop the server with the ``stop`` console command.
 
 Requires only the standard library plus an installed HungerBridgePy. Exit code 0 = pass.
 """
@@ -159,6 +162,67 @@ def consoleChecks(server: Server, loader: str) -> None:
     client.close()
 
 
+def consoleOnlyChecks(server: Server) -> None:
+    """/hb is console only: a command block (operator level 2, no entity) must not mint a token.
+
+    Regression test for issue #7: Fabric used to gate /hb on ``getEntity() == null``, which a
+    command block passes.
+    """
+    def run(command: str, expect: str) -> None:
+        # Folia loads force-loaded chunks asynchronously: retry while the position is not loaded yet.
+        deadline = time.monotonic() + 60
+        while True:
+            mark = server.mark()
+            server.send(command)
+            found = server.waitFor(f"{expect}|That position is not loaded", 30, mark)
+            if "not loaded" not in found.group(0):
+                return
+            if time.monotonic() > deadline:
+                raise SystemExit(f"position never loaded for {command!r}")
+            time.sleep(1)
+
+    # Two command blocks next to one redstone block: the one under test, and a control that
+    # prints a marker, which proves command blocks run on this server (only then is the
+    # result conclusive). The marker is read from the console because Folia has no /data.
+    marker = f"cmdblock-ran-{uuid.uuid4().hex[:8]}"
+    run("forceload add 0 0", r"force loaded|already|Marked")
+    run('setblock 0 100 0 minecraft:command_block{Command:"hb token create ci-cmdblock admin"} replace',
+        r"Changed the block at 0, 100, 0")
+    run(f'setblock 1 101 0 minecraft:command_block{{Command:"say {marker}"}} replace',
+        r"Changed the block at 1, 101, 0")
+    mark = server.mark()
+    run("setblock 0 101 0 minecraft:redstone_block replace", r"Changed the block at 0, 101, 0")
+    deadline = time.monotonic() + 20
+    while not any(marker in line for line in server.since(mark)) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    if any(marker in line for line in server.since(mark)):
+        check(True, "command blocks run on this server (control block printed its marker)")
+    else:   # Folia: still make sure nothing was minted, but the result proves less
+        print("SKIP command blocks do not run on this server, so the next check is not conclusive", flush=True)
+    time.sleep(1)
+    mark = server.mark()
+    server.send("hb token list")
+    server.waitFor(r"Tokens \(\d+\)", 15, mark)
+    time.sleep(1)
+    minted = [line for line in server.since(mark) if "ci-cmdblock" in line]
+    check(not minted, f"a command block cannot create tokens with /hb ({minted})")
+
+
+def gameDataChecks(server: Server) -> None:
+    """The world's data packs must still be loaded once HungerBridge is enabled.
+
+    A data-pack reload with the wrong pack list empties the server's resource manager: worldgen
+    registries survive, but structure templates, loot tables, recipes and tags are gone, and
+    ``locate structure ancient_city`` logs "No starting jigsaw minecraft:city_anchor found".
+    """
+    mark = server.mark()
+    server.send("locate structure minecraft:ancient_city")
+    result = server.waitFor(r"The nearest minecraft:ancient_city is at|Could not find a structure", 180, mark).group(0)
+    broken = [line for line in server.since(mark) if "No starting jigsaw" in line or "Missing template" in line]
+    detail = f"{len(broken)} errors, first: {broken[0]}" if broken else "no errors"
+    check(not broken, f"structure templates are loaded ({result!r}; {detail})")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--loader", required=True, choices=["paper", "purpur", "folia", "fabric"])
@@ -170,6 +234,8 @@ def main() -> int:
     parser.add_argument("--hungerbridgepy", type=Path, required=True, help="HungerBridgePy checkout (for tests/test_live.py)")
     parser.add_argument("--boot-timeout", type=float, default=600)
     args = parser.parse_args()
+    # Console lines quoted in results contain symbols (▲, ✔) a Windows console code page cannot encode.
+    sys.stdout.reconfigure(errors="replace")
 
     workdir = args.workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +243,8 @@ def main() -> int:
     (workdir / "eula.txt").write_text("eula=true\n")
     # offline mode for a headless test, so only listen on localhost
     (workdir / "server.properties").write_text(
-        "server-ip=127.0.0.1\nonline-mode=false\nspawn-protection=0\nview-distance=4\nsimulation-distance=4\n")
+        "server-ip=127.0.0.1\nonline-mode=false\nspawn-protection=0\nview-distance=4\nsimulation-distance=4\n"
+        "enable-command-block=true\n")
     plugin = args.loader != "fabric"
     target = workdir / ("plugins" if plugin else "mods")
     target.mkdir(exist_ok=True)
@@ -191,6 +258,8 @@ def main() -> int:
         server.waitFor(r"Done \(", args.boot_timeout)
         server.waitFor(r"HTTP API listening on 127\.0\.0\.1:1913", 60)
         consoleChecks(server, args.loader)
+        gameDataChecks(server)
+        consoleOnlyChecks(server)
         env = dict(os.environ, HB_PICKUP_URL=createPickup(server, "ci-live"), HB_EXPECT_MC=args.minecraft,
                    HB_EXPECT_PLATFORM={"purpur": "paper"}.get(args.loader, args.loader))
         result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "live", "tests/test_live.py"],

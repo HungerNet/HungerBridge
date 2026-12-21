@@ -18,8 +18,6 @@ public final class FabricCompat {
         return server.getCommands().getDispatcher();
     }
 
-    public static void reloadCommands(MinecraftServer server) {}
-
     public static ArgumentType<?> wordArgument() {
         return StringArgumentType.word();
     }

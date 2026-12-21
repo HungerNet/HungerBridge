@@ -107,8 +107,9 @@ public final class HungerBridgeFabric implements DedicatedServerModInitializer {
             if (s != null) s.halt(false);
         });
         bridgeServer.start();
+        // No data-pack reload is needed for clients to see /hb: this runs at the head of the
+        // first tick, before any player has joined, and players receive the command tree on join.
         registerCommands(server);
-        FabricCompat.reloadCommands(server);
         LOG.info("Enabled (fabric, Minecraft " + config.getMinecraftVersion() + ", HungerBridge " + config.getVersion() + ")");
     }
 
