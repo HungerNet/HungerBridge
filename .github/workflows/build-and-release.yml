@@ -47,9 +47,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A pull request that also needs a client change is tested with HungerBridgePy's branch of
+      # the same name, if there is one. Pushes to main (releases) always use HungerBridgePy's main.
+      - name: Choose the HungerBridgePy branch
+        id: client
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          REF=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code https://github.com/HungerNet/HungerBridgePy "refs/heads/$BRANCH"; then
+            REF="$BRANCH"
+          fi
+          echo "ref=$REF" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: HungerNet/HungerBridgePy
+          ref: ${{ steps.client.outputs.ref }}
           path: HungerBridgePy
 
       - uses: actions/setup-java@v5
@@ -136,9 +150,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A pull request that also needs a client change is tested with HungerBridgePy's branch of
+      # the same name, if there is one. Pushes to main (releases) always use HungerBridgePy's main.
+      - name: Choose the HungerBridgePy branch
+        id: client
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          REF=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code https://github.com/HungerNet/HungerBridgePy "refs/heads/$BRANCH"; then
+            REF="$BRANCH"
+          fi
+          echo "ref=$REF" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: HungerNet/HungerBridgePy
+          ref: ${{ steps.client.outputs.ref }}
           path: HungerBridgePy
 
       - uses: actions/setup-java@v5
