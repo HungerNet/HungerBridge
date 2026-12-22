@@ -329,9 +329,7 @@ def main() -> int:
             reloadChecks(server)
         env = dict(os.environ, HB_PICKUP_URL=createPickup(server, "ci-live"), HB_EXPECT_MC=args.minecraft,
                    HB_EXPECT_PLATFORM=expectedPlatform(args.loader))
-        # That test only accepts the platform names HungerBridgePy knows; consoleChecks covers the same fields.
-        skip = ["--deselect", "tests/test_live.py::test_meta_and_protocol"] if args.loader == "neoforge" else []
-        result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "live", *skip, "tests/test_live.py"],
+        result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "live", "tests/test_live.py"],
                                 cwd=args.hungerbridgepy, env=env)
         check(result.returncode == 0, "HungerBridgePy live suite")
         return 0
