@@ -7,12 +7,14 @@ buildscript {
     }
 }
 
+import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.yaml.snakeyaml.Yaml
 
 plugins {
     id 'base'
+    id 'com.gradleup.shadow' version '9.6.1' apply false
 }
 
 def versionYaml = new Yaml().load(file("version.yaml").text)
@@ -40,15 +42,19 @@ subprojects {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The universal jar: one file for Paper, Purpur, Folia and Fabric on every supported version.
+// The universal jar: one file for Paper, Purpur, Folia, Fabric and NeoForge on every
+// supported version.
 //
-//   /                          common + SnakeYAML + Paper classes, plugin.yml   (Paper family)
+//   /                          common + SnakeYAML (relocated) + Paper classes, plugin.yml   (Paper family)
 //   fabric.mod.json            root Fabric mod "hungerbridge": no code, nests the runtimes below
 //   META-INF/jars/<variant>.jar one Fabric runtime per Minecraft era; Fabric Loader loads the one
 //                              whose "minecraft" dependency matches the game and ignores the rest
+//   META-INF/neoforge.mods.toml root NeoForge mod "hungerbridge": no code, nests the runtime below
+//   META-INF/jarjar/           the NeoForge runtime and the metadata.json that NeoForge finds it by
 //
-// Paper never looks at the Fabric files; Fabric never loads the Paper classes. The nested
-// runtimes use common from the root jar (all Fabric mods share one class loader).
+// Each loader reads only its own files. The nested runtimes use common from the root jar (all
+// Fabric mods share one class loader; NeoForge mods are modules that can read each other).
+// Minecraft code must stay in the nested jars: the same class is compiled differently per runtime.
 // ---------------------------------------------------------------------------------------------
 
 if (findProject(':paper') != null) {
@@ -72,11 +78,15 @@ if (findProject(':paper') != null) {
         fabricRuntimes {
             canBeConsumed = false
         }
+        neoforgeRuntime {
+            canBeConsumed = false
+        }
     }
 
     dependencies {
         universalClasses project(':paper')
         fabricVariants.each { fabricRuntimes project(path: it.path, configuration: 'fabricRuntime') }
+        neoforgeRuntime project(path: ':neoforge', configuration: 'neoforgeRuntime')
     }
 
     // Root fabric.mod.json: the nested jar list and the supported Minecraft ranges are taken
@@ -87,9 +97,35 @@ if (findProject(':paper') != null) {
         range instanceof List ? range : [range]
     }.flatten()
 
+    // common + paper + SnakeYAML, with SnakeYAML moved into HungerBridge's own package. NeoForge mods
+    // are Java modules: two that contain the same package (another mod bundling SnakeYAML) stop
+    // the server from starting. It also keeps HungerBridge off the server's own copy on Paper.
+    def sharedClasses = tasks.register('sharedClasses', ShadowJar) {
+        description = 'Merges common, paper and the relocated SnakeYAML.'
+        archiveFileName = 'shared-classes.jar'
+        destinationDirectory = layout.buildDirectory.dir('shared')
+        configurations = [project.configurations.universalClasses]
+        relocate 'org.yaml.snakeyaml', 'com.hungerbridge.libs.snakeyaml'
+        exclude 'META-INF/versions/**', 'module-info.class'
+    }
+
+    // NeoForge finds nested jars through META-INF/jarjar/metadata.json (not by directory listing).
+    def jarJarMetadata = tasks.register('jarJarMetadata') {
+        def out = layout.buildDirectory.file('jarjar/metadata.json')
+        def json = JsonOutput.prettyPrint(JsonOutput.toJson([jars: [[
+                identifier  : [group: 'com.hungerbridge', artifact: 'hungerbridge-neoforge'],
+                version     : [range: "[$hungerBridgeVersion]".toString(), artifactVersion: hungerBridgeVersion],
+                path        : 'META-INF/jarjar/hungerbridge-neoforge.jar',
+                isObfuscated: false,
+        ]]]))
+        inputs.property('json', json)
+        outputs.file(out)
+        doLast { out.get().asFile.text = json + '\n' }
+    }
+
     def universalJar = tasks.register('universalJar', Jar) {
         group = 'build'
-        description = 'Assembles the universal HungerBridge jar (Paper, Purpur, Folia and Fabric).'
+        description = 'Assembles the universal HungerBridge jar (Paper, Purpur, Folia, Fabric and NeoForge).'
         archiveBaseName = 'HungerBridge'
         archiveVersion = hungerBridgeVersion
         destinationDirectory = layout.buildDirectory.dir('libs')
@@ -105,12 +141,9 @@ if (findProject(':paper') != null) {
             )
         }
 
-        // zipTree() hides the build dependency on the jars; declaring the configuration as an
-        // input restores it (and makes the task re-run when they change).
-        def classJars = configurations.universalClasses
-        inputs.files(classJars).withNormalizer(ClasspathNormalizer)
-        from({ classJars.collect { zipTree(it) } }) {
-            exclude 'META-INF/MANIFEST.MF', 'META-INF/versions/**', 'module-info.class'
+        // zipTree() of a task's output keeps the dependency on that task.
+        from(zipTree(sharedClasses.flatMap { it.archiveFile })) {
+            exclude 'META-INF/MANIFEST.MF'
         }
 
         def fabricMetadata = [version: hungerBridgeVersion,
@@ -126,6 +159,22 @@ if (findProject(':paper') != null) {
             from(configurations.fabricRuntimes)
             rename { String name -> name.replaceFirst(/^(hungerbridge-mc[0-9_]+).*\.jar$/, '$1.jar') }
         }
+
+        def neoforgeMetadata = [version  : hungerBridgeVersion,
+                                minecraft: providers.gradleProperty('hungerbridge.neoforgeMinecraftRange').get(),
+                                neoforge : providers.gradleProperty('hungerbridge.neoforgeVersion').get()]
+        inputs.properties(neoforgeMetadata.collectEntries { key, value -> ["neoforge.$key".toString(), value] })
+        into('META-INF') {
+            from('neoforge') {
+                include 'neoforge.mods.toml'
+                expand(neoforgeMetadata)
+            }
+        }
+        into('META-INF/jarjar') {
+            from(configurations.neoforgeRuntime)
+            from(jarJarMetadata)
+            rename(/^hungerbridge-neoforge.*\.jar$/, 'hungerbridge-neoforge.jar')
+        }
     }
 
     // Release metadata (one Modrinth version for every loader and game version), next to the jar.
@@ -135,7 +184,7 @@ if (findProject(':paper') != null) {
         description = 'Writes build/libs/target.json: the loaders and game versions of the universal jar.'
         def out = layout.buildDirectory.file('libs/target.json')
         def json = JsonOutput.prettyPrint(JsonOutput.toJson([
-                loaders      : ['paper', 'purpur', 'folia', 'fabric'],
+                loaders      : ['paper', 'purpur', 'folia', 'fabric', 'neoforge'],
                 game_versions: supportedMinecraft,
         ]))
         inputs.property('json', json)

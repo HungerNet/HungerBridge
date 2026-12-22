@@ -70,7 +70,7 @@ Contents
   Folia detection through `PlatformScheduler`), `fabric/src` (+ `fabric/compat/<era>` seam,
   per-version Loom builds). 8 jars: {1.21.11, 26.1.2, 26.2, 26.3} × {paper, fabric}.
   Forge and NeoForge are **not** supported targets (no module exists; `docs/design/04` lists
-  NeoForge as exploratory) and stay out of scope.
+  NeoForge as exploratory) and stay out of scope. (NeoForge support was added later, in 5-alpha.5.)
 * **HungerBridgePy** — `client.py` (endpoint wrappers), `transport.py` (signing, retry, error
   mapping), `auth.py`, `canonical.py` (wire canonicalization, golden vectors shared with
   Java), `stream.py` (SSE), `releases.py` (GitHub release discovery), `bridge.py`

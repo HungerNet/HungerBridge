@@ -21,8 +21,8 @@ import java.util.regex.Pattern;
  *
  * <p>Console layouts differ per loader: the vanilla/Fabric layout
  * ({@code [HH:mm:ss] [thread/LEVEL]: msg}) has no logger column, so with
- * {@code embedLoggerName} the message is written as {@code [logger] msg}; Paper's layout
- * prints {@code [logger]} itself for plugin loggers.
+ * {@code embedLoggerName} the message is written as {@code [logger] msg}; Paper's and
+ * NeoForge's layouts print the logger themselves.
  *
  * <p>The thread label is applied by renaming the calling thread for the duration of the
  * call: Log4j captures the thread name when the event is created (also for async

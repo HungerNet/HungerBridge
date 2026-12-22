@@ -1,10 +1,6 @@
 package com.hungerbridge.fabric;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.ArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.arguments.LongArgumentType;
-import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -35,44 +31,6 @@ public final class FabricCompat {
             // 26.4 removed getDispatcher(); use the capture mixin fallback.
         }
         return dispatcher;
-    }
-
-    public static ArgumentType<?> wordArgument() {
-        try {
-            return (ArgumentType<?>) Class.forName("net.minecraft.commands.arguments.StringArgument")
-                    .getMethod("word")
-                    .invoke(null);
-        } catch (ReflectiveOperationException ignored) {
-            return StringArgumentType.word();
-        }
-    }
-
-    public static ArgumentType<?> longArgument() {
-        try {
-            return (ArgumentType<?>) Class.forName("net.minecraft.commands.arguments.LongArgument")
-                    .getMethod("longArg", long.class)
-                    .invoke(null, 0L);
-        } catch (ReflectiveOperationException ignored) {
-            return LongArgumentType.longArg(0);
-        }
-    }
-
-    public static String getWord(CommandContext<?> context, String name) {
-        try {
-            Class<?> type = Class.forName("net.minecraft.commands.arguments.StringArgument");
-            return (String) type.getMethod("getString", CommandContext.class, String.class).invoke(null, context, name);
-        } catch (ReflectiveOperationException ignored) {
-            return StringArgumentType.getString(context, name);
-        }
-    }
-
-    public static long getLong(CommandContext<?> context, String name) {
-        try {
-            Class<?> type = Class.forName("net.minecraft.commands.arguments.LongArgument");
-            return (long) type.getMethod("getLong", CommandContext.class, String.class).invoke(null, context, name);
-        } catch (ReflectiveOperationException ignored) {
-            return LongArgumentType.getLong(context, name);
-        }
     }
 
     /** Absolute overworld day-time ticks (overworld clock). */

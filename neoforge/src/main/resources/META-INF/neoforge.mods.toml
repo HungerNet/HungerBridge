@@ -1,0 +1,16 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "hungerbridge_neoforge"
+version = "${version}"
+displayName = "HungerBridge runtime (NeoForge)"
+description = "Nested in HungerBridge; contains its NeoForge code."
+
+[[dependencies.hungerbridge_neoforge]]
+modId = "hungerbridge"
+type = "required"
+versionRange = "[${version}]"
+ordering = "AFTER"
+side = "BOTH"

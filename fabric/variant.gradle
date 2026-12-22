@@ -1,8 +1,8 @@
 // Shared setup of a Fabric runtime (fabric/<variant>), applied after Loom.
 //
-// A variant compiles the shared Fabric sources (fabric/src/main/java) plus its own
-// src/main/java (FabricCompat, era-specific mixins) against one Minecraft version, and is
-// nested into the universal jar as META-INF/jars/hungerbridge-<variant>.jar. It does not
+// A variant compiles the shared Minecraft sources (vanilla/src/main/java), the shared Fabric
+// sources (fabric/src/main/java) and its own src/main/java (FabricCompat, era-specific mixins)
+// against one Minecraft version, and is nested into the universal jar as META-INF/jars/hungerbridge-<variant>.jar. It does not
 // contain common: that lives in the root jar, which shares a class loader with nested mods.
 
 repositories {
@@ -16,6 +16,7 @@ dependencies {
 
 sourceSets {
     main {
+        java.srcDir(rootProject.file('vanilla/src/main/java'))
         java.srcDir(rootProject.file('fabric/src/main/java'))
     }
 }

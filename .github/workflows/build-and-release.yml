@@ -12,7 +12,7 @@ on:
 
 env:
   # setup-java exports JAVA_HOME_<n>_X64; let Gradle toolchains use both JDKs
-  # (Java 21: common, paper, fabric:mc1_21 and the tests; Java 25 reads Minecraft 26 for fabric:mc26).
+  # (Java 21: common, paper, fabric:mc1_21, neoforge and the tests; Java 25 reads Minecraft 26 for fabric:mc26).
   GRADLE_TOOLCHAINS: -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 -Dorg.gradle.java.installations.auto-download=false
 
 jobs:
@@ -47,9 +47,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A pull request that also needs a client change is tested with HungerBridgePy's branch of
+      # the same name, if there is one. Pushes to main (releases) always use HungerBridgePy's main.
+      - name: Choose the HungerBridgePy branch
+        id: client
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          REF=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code https://github.com/HungerNet/HungerBridgePy "refs/heads/$BRANCH"; then
+            REF="$BRANCH"
+          fi
+          echo "ref=$REF" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: HungerNet/HungerBridgePy
+          ref: ${{ steps.client.outputs.ref }}
           path: HungerBridgePy
 
       - uses: actions/setup-java@v5
@@ -124,7 +138,7 @@ jobs:
       matrix:
         # Every entry of hungerbridge.minecraftVersions (gradle.properties) on every server
         # that publishes it. All cells test the same universal jar.
-        server: [paper, purpur, folia, fabric]
+        server: [paper, purpur, folia, fabric, neoforge]
         minecraft: [1.21.11, 26.1.2, "26.2", "26.3", "26.4", "26.4.1"]
         exclude:
           # Folia has no 26.4.x build yet.
@@ -136,9 +150,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A pull request that also needs a client change is tested with HungerBridgePy's branch of
+      # the same name, if there is one. Pushes to main (releases) always use HungerBridgePy's main.
+      - name: Choose the HungerBridgePy branch
+        id: client
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          REF=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code https://github.com/HungerNet/HungerBridgePy "refs/heads/$BRANCH"; then
+            REF="$BRANCH"
+          fi
+          echo "ref=$REF" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           repository: HungerNet/HungerBridgePy
+          ref: ${{ steps.client.outputs.ref }}
           path: HungerBridgePy
 
       - uses: actions/setup-java@v5
@@ -172,7 +200,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: console-${{ matrix.server }}-${{ matrix.minecraft }}
-          path: boot-server/console.log
+          # installer.log: NeoForge only
+          path: |
+            boot-server/console.log
+            boot-server/installer.log
 
   publish:
     name: Publish Releases

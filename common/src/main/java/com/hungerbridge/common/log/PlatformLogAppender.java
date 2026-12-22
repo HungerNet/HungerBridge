@@ -12,7 +12,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 
 /**
- * Root-logger appender (Paper, Folia and Fabric all use Log4j 2) that turns every console log
+ * Root-logger appender (Paper, Folia, Fabric and NeoForge all use Log4j 2) that turns every console log
  * event into a stream {@link com.hungerbridge.common.stream.LogEvent}. HungerBridge's own
  * messages carry {@link BridgeLogger#MARKER} and are published by {@link BridgeLogger}
  * itself (with their structured thread/logger), so they are skipped here.

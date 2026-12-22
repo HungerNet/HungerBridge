@@ -78,6 +78,11 @@ read-only policy on each backend.
 
 ## B. NeoForge support
 
+> **Implemented in 5-alpha.5**, for every supported Minecraft version including 1.21.11. See
+> [BUILDING.md](../../BUILDING.md#how-one-jar-serves-every-loader-and-version) for the result: one
+> runtime compiled against the oldest supported NeoForge, `vanilla/` shared by all Fabric runtimes
+> too, and SnakeYAML relocated. The text below is the original proposal.
+
 ### Key insight
 
 From 26.1 on, Minecraft is unobfuscated, so NeoForge and Fabric compile against **the same

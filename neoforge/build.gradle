@@ -1,0 +1,49 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev'
+}
+
+// NeoForge runtime: one build for every supported Minecraft version. NeoForge runs all of them
+// in Mojang names, so (as for Paper) it is compiled once against the OLDEST supported NeoForge;
+// what later versions changed is looked up by name (CommandArguments, HungerBridgeNeoForge#dayTime).
+//
+// Nested into the universal jar as META-INF/jarjar/hungerbridge-neoforge.jar. Like the Fabric
+// runtimes it does not contain common, which lives in the root jar.
+
+neoForge {
+    enable {
+        version = providers.gradleProperty('hungerbridge.neoforgeVersion').get()
+        // Only compile against Minecraft; decompiling and recompiling it takes minutes.
+        disableRecompilation = true
+    }
+}
+
+dependencies {
+    compileOnly project(':common')
+}
+
+sourceSets {
+    main {
+        java.srcDir(rootProject.file('vanilla/src/main/java'))
+    }
+}
+
+def modVersion = hungerBridgeVersion
+tasks.named('processResources') {
+    inputs.property('version', modVersion)
+    filesMatching('META-INF/neoforge.mods.toml') { expand(version: modVersion) }
+}
+
+configurations {
+    neoforgeRuntime {
+        canBeConsumed = true
+        canBeResolved = false
+    }
+}
+artifacts {
+    neoforgeRuntime(tasks.named('jar'))
+}
+
+base {
+    archivesName = 'hungerbridge-neoforge'
+}

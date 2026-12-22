@@ -1,4 +1,4 @@
-package com.hungerbridge.fabric;
+package com.hungerbridge.vanilla;
 
 import com.hungerbridge.common.CommandExecutor;
 import com.hungerbridge.common.CommandTimeoutException;
@@ -19,22 +19,28 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
+import java.util.function.ToLongFunction;
 
 /**
- * Fabric implementation. All game state is read on the server thread (the HTTP API runs
+ * Fabric and NeoForge implementation. All game state is read on the server thread (the HTTP API runs
  * on its own threads), with a timeout so a stalled server cannot hang API requests.
  * Uses compiled Minecraft calls only — no reflection on mapped names, which silently
  * failed at runtime (intermediary names on 1.21.11) and reported 0/"world" for everything.
  */
-public final class FabricCommandExecutor implements CommandExecutor {
+public final class VanillaCommandExecutor implements CommandExecutor {
 
     private static final long METRIC_TIMEOUT_MS = 2_000L;
     private static final int CURRENT_SAMPLES = 100;
 
     private final MinecraftServer server;
+    private final TickStats ticks;
+    private final ToLongFunction<ServerLevel> dayTime;
 
-    public FabricCommandExecutor(MinecraftServer server) {
+    /** @param dayTime absolute day-time ticks of a level (the method differs per Minecraft version) */
+    public VanillaCommandExecutor(MinecraftServer server, TickStats ticks, ToLongFunction<ServerLevel> dayTime) {
         this.server = server;
+        this.ticks = ticks;
+        this.dayTime = dayTime;
     }
 
     private <T> T onServerThread(Supplier<T> task, T fallback, long timeoutMs) {
@@ -77,31 +83,31 @@ public final class FabricCommandExecutor implements CommandExecutor {
         }
     }
 
-    // --- TPS / MSPT (recorded by MinecraftServerMixin) ------------------------------------
+    // --- TPS / MSPT (recorded by the loader's tick hook) ----------------------------------
 
     @Override
     public double getTps() {
-        return HungerBridgeFabric.getTps20();
+        return ticks.tps20();
     }
 
     @Override
     public double getTps1m() {
-        return HungerBridgeFabric.getTps1m();
+        return ticks.tps1m();
     }
 
     @Override
     public double getTps5m() {
-        return HungerBridgeFabric.getTps5m();
+        return ticks.tps5m();
     }
 
     @Override
     public double getTps15m() {
-        return HungerBridgeFabric.getTps15m();
+        return ticks.tps15m();
     }
 
     @Override
     public double getTickTimeMs() {
-        double ms = HungerBridgeFabric.getAverageTickMs(CURRENT_SAMPLES);
+        double ms = ticks.averageTickMs(CURRENT_SAMPLES);
         return ms <= 0.0 ? -1.0 : Math.round(ms * 1000.0) / 1000.0;
     }
 
@@ -122,7 +128,7 @@ public final class FabricCommandExecutor implements CommandExecutor {
     public long getWorldFullTime() {
         return onServerThread(() -> {
             ServerLevel overworld = server.getLevel(Level.OVERWORLD);
-            return overworld == null ? -1L : FabricCompat.dayTime(overworld);
+            return overworld == null ? -1L : dayTime.applyAsLong(overworld);
         }, -1L, METRIC_TIMEOUT_MS);
     }
 

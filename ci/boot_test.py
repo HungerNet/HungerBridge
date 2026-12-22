@@ -4,10 +4,11 @@
         --java "$JAVA_HOME_25_X64/bin/java" --hungerbridgepy ../HungerBridgePy
 
 Steps: download the server (Paper/Folia: PaperMC Fill API, Purpur: Purpur API, Fabric:
-Fabric meta), install the jar into plugins/ or mods/, accept the EULA, start the server and
+Fabric meta, NeoForge: its installer), install the jar into plugins/ or mods/, accept the EULA, start the server and
 wait for "Done", then over the real server console:
 
-1. create a token with ``hb token create`` and redeem the printed pickup;
+1. create a token with ``hb token create``, redeem the printed pickup and check the platform
+   and versions in ``/server/meta``;
 2. ``runCommand("seed", False)``: the feedback must NOT appear in the console output;
 3. ``runCommand("seed", show_console=True)``: the feedback must appear;
 4. ``log(level="CUSTOMLEVEL", thread="CustomThread", logger="CustomLogger")``: the console
@@ -15,9 +16,10 @@ wait for "Done", then over the real server console:
 5. ``locate structure minecraft:ancient_city``: no "No starting jigsaw" error, i.e. the
    world's data packs (structure templates) are still loaded with HungerBridge enabled;
 6. a command block running ``hb token create`` must not create a token (/hb is console only);
-7. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
+7. Fabric and NeoForge: ``reload`` re-reads the configuration and keeps ``/hb`` working;
+8. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
    the server, which also checks streaming, resume, normalization and errors;
-8. stop the server with the ``stop`` console command.
+9. stop the server with the ``stop`` console command.
 
 Requires only the standard library plus an installed HungerBridgePy. Exit code 0 = pass.
 """
@@ -35,12 +37,15 @@ import threading
 import time
 import urllib.request
 import uuid
+import xml.etree.ElementTree
 from pathlib import Path
 
 USER_AGENT = "HungerBridge-CI-boot-test/1.0 (+https://github.com/HungerNet/HungerBridge)"
 PICKUP = re.compile(r"(/pickup/[0-9a-f-]+\?passkey=[0-9a-f]+)")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-PORT = 1913
+DEFAULT_PORT = 1913
+MOD_LOADERS = ("fabric", "neoforge")
+NEOFORGE_MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
 
 
 def getJson(url: str):
@@ -69,14 +74,47 @@ def serverJarUrl(loader: str, minecraft: str) -> str:
     raise SystemExit(f"unknown loader {loader}")
 
 
+def neoForgeVersion(minecraft: str) -> str:
+    """The newest NeoForge for ``minecraft``: a stable build if there is one, else the newest beta.
+
+    NeoForge versions are the Minecraft version plus a build number: 21.11.x for 1.21.11 (no
+    leading "1."), 26.1.2.x for 26.1.2 and 26.3.0.x for 26.3.
+    """
+    prefix = minecraft[2:] if minecraft.startswith("1.") else minecraft if minecraft.count(".") == 2 else minecraft + ".0"
+    request = urllib.request.Request(f"{NEOFORGE_MAVEN}/maven-metadata.xml", headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        versions = [v.text for v in xml.etree.ElementTree.parse(response).iter("version")]
+    builds = [(match.group(2) is None, int(match.group(1)), version) for version in versions
+              if (match := re.fullmatch(re.escape(prefix) + r"\.(\d+)(-beta)?", version))]
+    if not builds:
+        raise SystemExit(f"NeoForge has no build for Minecraft {minecraft}")
+    return max(builds)[2]
+
+
+def installServer(loader: str, minecraft: str, loader_version: str, workdir: Path, java: str) -> list:
+    """Put the server into ``workdir`` and return the java arguments that launch it."""
+    if loader != "neoforge":
+        download(serverJarUrl(loader, minecraft), workdir / "server.jar")
+        return ["-jar", "server.jar"]
+    version = loader_version or neoForgeVersion(minecraft)
+    print(f"NeoForge {version}", flush=True)
+    download(f"{NEOFORGE_MAVEN}/{version}/neoforge-{version}-installer.jar", workdir / "installer.jar")
+    with open(workdir / "installer.log", "w") as log:
+        subprocess.run([java, "-jar", "installer.jar", "--installServer", "."], cwd=workdir, check=True,
+                       stdout=log, stderr=subprocess.STDOUT)
+    arguments = "win_args.txt" if os.name == "nt" else "unix_args.txt"
+    return [f"@libraries/net/neoforged/neoforge/{version}/{arguments}"]   # what run.sh / run.bat use
+
+
 class Server:
     """The server process; stdout is mirrored to console.log and kept in memory."""
 
-    def __init__(self, workdir: Path, java: str, memory: str):
+    def __init__(self, workdir: Path, java: str, memory: str, launch: list, port: int):
         self.workdir = workdir
+        self.port = port
         self.lines: list = []
         self.log = open(workdir / "console.log", "w", encoding="utf-8")
-        self.process = subprocess.Popen([java, f"-Xmx{memory}", "-jar", "server.jar", "nogui"], cwd=workdir,
+        self.process = subprocess.Popen([java, f"-Xmx{memory}", *launch, "nogui"], cwd=workdir,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1)
         threading.Thread(target=self._pump, daemon=True).start()
@@ -124,7 +162,7 @@ class Server:
 def createPickup(server: Server, token_id: str) -> str:
     mark = server.mark()
     server.send(f"hb token create {token_id} admin")
-    return f"http://127.0.0.1:{PORT}" + server.waitFor(PICKUP.pattern, 30, mark).group(1)
+    return f"http://127.0.0.1:{server.port}" + server.waitFor(PICKUP.pattern, 30, mark).group(1)
 
 
 def check(condition: bool, message: str) -> None:
@@ -133,10 +171,15 @@ def check(condition: bool, message: str) -> None:
         raise SystemExit(1)
 
 
-def consoleChecks(server: Server, loader: str) -> None:
-    from hungerbridge import BridgeClient
+def consoleChecks(server: Server, loader: str, minecraft: str) -> None:
+    from hungerbridge import PROTOCOL_VERSION, BridgeClient
 
     client = BridgeClient.fromPickup(createPickup(server, "ci-boot"))
+
+    meta = client.getServerMeta()
+    check(meta["platform"] == expectedPlatform(loader) and meta["minecraft_version"] == minecraft
+          and meta["bridge_version"] not in (None, "", "unknown") and meta["protocol_version"] == PROTOCOL_VERSION,
+          f"server metadata ({meta})")
 
     mark = server.mark()
     output = client.runCommand("seed", False)
@@ -155,11 +198,28 @@ def consoleChecks(server: Server, loader: str) -> None:
     client.log(message=f"{marker} example message", level="CUSTOMLEVEL", thread="CustomThread", logger="CustomLogger")
     if loader == "fabric":   # vanilla layout: [HH:mm:ss] [thread/LEVEL]: message
         pattern = rf"^\[\d\d:\d\d:\d\d\] \[CustomThread/CUSTOMLEVEL\]: \[CustomLogger\] {marker} example message$"
+    elif loader == "neoforge":   # [HH:mm:ss] [thread/LEVEL] [logger/marker]: message
+        pattern = rf"^\[\d\d:\d\d:\d\d\] \[CustomThread/CUSTOMLEVEL\] \[CustomLogger/HUNGERBRIDGE\]: {marker} example message$"
     else:                    # Paper layout: [HH:mm:ss LEVEL]: [logger] message
         pattern = rf"^\[\d\d:\d\d:\d\d CUSTOMLEVEL\]: \[CustomLogger\] {marker} example message$"
     line = server.waitFor(pattern, 15, mark).group(0)
     check(True, f"custom logger line on the console: {line}")
     client.close()
+
+
+def expectedPlatform(loader: str) -> str:
+    return {"purpur": "paper"}.get(loader, loader)
+
+
+def reloadChecks(server: Server) -> None:
+    """Vanilla's /reload replaces the whole command tree, so the mod must add /hb to the new one."""
+    mark = server.mark()
+    server.send("reload")
+    server.waitFor(r"Reloaded configuration", 60, mark)
+    mark = server.mark()
+    server.send("hb token list")
+    server.waitFor(r"Tokens \(\d+\)", 15, mark)
+    check(True, "/reload re-reads the configuration and /hb still works")
 
 
 def consoleOnlyChecks(server: Server) -> None:
@@ -225,13 +285,16 @@ def gameDataChecks(server: Server) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--loader", required=True, choices=["paper", "purpur", "folia", "fabric"])
+    parser.add_argument("--loader", required=True, choices=["paper", "purpur", "folia", "fabric", "neoforge"])
     parser.add_argument("--minecraft", required=True)
+    parser.add_argument("--loader-version", help="NeoForge version to test (default: the newest for --minecraft)")
     parser.add_argument("--jar", required=True, type=Path, help="the HungerBridge jar to test")
     parser.add_argument("--java", default="java")
     parser.add_argument("--memory", default="2G")
     parser.add_argument("--workdir", type=Path, default=Path("boot-server"))
     parser.add_argument("--hungerbridgepy", type=Path, required=True, help="HungerBridgePy checkout (for tests/test_live.py)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT,
+                        help="HungerBridge port; the Minecraft port moves along, so several tests can run at once")
     parser.add_argument("--boot-timeout", type=float, default=600)
     args = parser.parse_args()
     # Console lines quoted in results contain symbols (▲, ✔) a Windows console code page cannot encode.
@@ -239,29 +302,33 @@ def main() -> int:
 
     workdir = args.workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
-    download(serverJarUrl(args.loader, args.minecraft), workdir / "server.jar")
+    launch = installServer(args.loader, args.minecraft, args.loader_version, workdir, args.java)
     (workdir / "eula.txt").write_text("eula=true\n")
     # offline mode for a headless test, so only listen on localhost
     (workdir / "server.properties").write_text(
         "server-ip=127.0.0.1\nonline-mode=false\nspawn-protection=0\nview-distance=4\nsimulation-distance=4\n"
-        "enable-command-block=true\n")
-    plugin = args.loader != "fabric"
+        f"enable-command-block=true\nserver-port={25565 + args.port - DEFAULT_PORT}\n")
+    plugin = args.loader not in MOD_LOADERS
     target = workdir / ("plugins" if plugin else "mods")
     target.mkdir(exist_ok=True)
     shutil.copy(args.jar, target / args.jar.name)
     config = workdir / ("plugins/HungerBridge" if plugin else "config/HungerBridge")
     config.mkdir(parents=True, exist_ok=True)
     (config / "policies.yaml").write_text('policies:\n  - id: admin\n    permissions: ["*"]\n')
+    if args.port != DEFAULT_PORT:
+        (config / "config.yaml").write_text(f"port: {args.port}\n")
 
-    server = Server(workdir, args.java, args.memory)
+    server = Server(workdir, args.java, args.memory, launch, args.port)
     try:
         server.waitFor(r"Done \(", args.boot_timeout)
-        server.waitFor(r"HTTP API listening on 127\.0\.0\.1:1913", 60)
-        consoleChecks(server, args.loader)
+        server.waitFor(rf"HTTP API listening on 127\.0\.0\.1:{args.port}\b", 60)
+        consoleChecks(server, args.loader, args.minecraft)
         gameDataChecks(server)
         consoleOnlyChecks(server)
+        if not plugin:
+            reloadChecks(server)
         env = dict(os.environ, HB_PICKUP_URL=createPickup(server, "ci-live"), HB_EXPECT_MC=args.minecraft,
-                   HB_EXPECT_PLATFORM={"purpur": "paper"}.get(args.loader, args.loader))
+                   HB_EXPECT_PLATFORM=expectedPlatform(args.loader))
         result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "live", "tests/test_live.py"],
                                 cwd=args.hungerbridgepy, env=env)
         check(result.returncode == 0, "HungerBridgePy live suite")

@@ -78,7 +78,7 @@ can be retried (with a fresh nonce).
 |---|---|---|---|
 | `GET /ping` | `server.ping` | `server_time` (epoch ms) | `isOk()`, `getServerTime()`, `getPing()` |
 | `GET /auth/check` | — | `token_id`, `policy_id`, `permissions` (effective), `expiry` (unix s, 0 = never) | `getTokenInfo()` |
-| `GET /server/meta` | `server.meta` | `platform` (`paper`/`folia`/`fabric`), `minecraft_version`, `bridge_version`, `port`, `protocol_version` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
+| `GET /server/meta` | `server.meta` | `platform` (`paper`/`folia`/`fabric`/`neoforge`), `minecraft_version`, `bridge_version`, `port`, `protocol_version` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
 | `POST /server/run` | `server.run` | `output` (feedback lines) | `runCommand(command, show_console=False)` |
 | `POST /server/log` | `server.log` | `message` (as logged, after normalization) | `log(message, level, thread, logger, normalize)` |
 | `POST /server/stop` | `server.stop` | `stopped` | `stopServer()` |
@@ -110,8 +110,8 @@ overworld spawn. Unavailable metrics report `-1`.
 ```
 
 Runs with console permissions on the main thread (Paper/Purpur), the global region (Folia)
-or the server thread (Fabric). The output is the command's **feedback**, captured from a
-dedicated command source (Paper: `Bukkit.createCommandSender`, Fabric: a `CommandSource`
+or the server thread (Fabric, NeoForge). The output is the command's **feedback**, captured from a
+dedicated command source (Paper: `Bukkit.createCommandSender`, Fabric and NeoForge: a `CommandSource`
 on the console's `CommandSourceStack`):
 
 * `show_console: false` (default): the feedback is returned and **not** written to the
@@ -141,7 +141,8 @@ commands. A timeout is a 504 `command_timeout`.
 
 Rendered as `[10:53:54] [CustomThread/CUSTOMLEVEL]: [CustomLogger] example message` in the
 stream on every loader and on the Fabric console; Paper's console layout shows
-`[10:53:54 CUSTOMLEVEL]: [CustomLogger] example message`. Custom levels rank between INFO
+`[10:53:54 CUSTOMLEVEL]: [CustomLogger] example message` and NeoForge's
+`[10:53:54] [CustomThread/CUSTOMLEVEL] [CustomLogger/HUNGERBRIDGE]: example message`. Custom levels rank between INFO
 and WARN, so they are always shown.
 
 **Normalization** (`"normalize": true`), identical on every loader:
