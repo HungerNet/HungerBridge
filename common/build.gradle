@@ -17,8 +17,8 @@ tasks.processResources {
 }
 
 dependencies {
-    // SnakeYAML is bundled into the universal jar (Minecraft does not ship it; on Paper the
-    // server's own copy takes precedence). Gson and Log4j are provided by every server.
+    // SnakeYAML is bundled into the universal jar, relocated (root build.gradle, sharedClasses).
+    // Gson and Log4j are provided by every server.
     implementation 'org.yaml:snakeyaml:2.3'
     compileOnly 'com.google.code.gson:gson:2.10.1'
     compileOnly 'org.apache.logging.log4j:log4j-core:2.25.1'

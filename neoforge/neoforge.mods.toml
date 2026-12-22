@@ -1,0 +1,26 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "hungerbridge"
+version = "${version}"
+displayName = "HungerBridge"
+description = "HTTP bridge for Paper, Folia, Fabric and NeoForge servers"
+authors = "iFamished"
+displayURL = "https://modrinth.com/project/hungerbridge"
+logoFile = "hungerbridge-icon.png"
+
+[[dependencies.hungerbridge]]
+modId = "minecraft"
+type = "required"
+versionRange = "${minecraft}"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.hungerbridge]]
+modId = "neoforge"
+type = "required"
+versionRange = "[${neoforge},)"
+ordering = "NONE"
+side = "BOTH"

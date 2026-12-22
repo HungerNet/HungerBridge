@@ -3,7 +3,7 @@
   "id": "hungerbridge",
   "version": "${version}",
   "name": "HungerBridge",
-  "description": "HTTP bridge for Paper, Folia and Fabric servers",
+  "description": "HTTP bridge for Paper, Folia, Fabric and NeoForge servers",
   "authors": ["iFamished"],
   "license": "MIT",
   "icon": "hungerbridge-icon.png",

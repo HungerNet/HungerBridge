@@ -1,4 +1,4 @@
-package com.hungerbridge.fabric;
+package com.hungerbridge.vanilla;
 
 import com.hungerbridge.common.message.BridgeMessage;
 import net.minecraft.ChatFormatting;
@@ -6,9 +6,9 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
 /** Renders {@link BridgeMessage}s as Minecraft components (same palette as Paper's renderer). */
-final class FabricMessages {
+final class VanillaMessages {
 
-    private FabricMessages() {}
+    private VanillaMessages() {}
 
     static Component render(BridgeMessage message) {
         MutableComponent line = Component.empty();

@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 5-alpha.5: NeoForge
+
+### Added
+* **NeoForge support** on Minecraft 1.21.11 (NeoForge 21.11.42 or newer), 26.1.2, 26.2, 26.3, 26.4
+  and 26.4.1, in the same universal jar: put `HungerBridge-<version>.jar` into `mods/`. API,
+  configuration (`config/HungerBridge/`) and `/hb` are the same as on Fabric; `/server/meta`
+  reports the platform `neoforge`. Only dedicated servers are supported. NeoForge for 26.4 and
+  26.4.1 is still in beta.
+
+### Changed
+* The bundled SnakeYAML is relocated to `com.hungerbridge.libs.snakeyaml`. Under its original
+  name, a NeoForge server did not start when another mod also bundled SnakeYAML. On Paper,
+  HungerBridge now always uses its own copy instead of the server's.
+* Fabric and NeoForge share their Minecraft code (`vanilla/`); no change in behaviour on Fabric.
+* CI boot-tests the universal jar on NeoForge for every supported version, and now also checks
+  `/server/meta` on every loader and `/reload` on Fabric and NeoForge.
 
 ### Security
 * **Fabric: a command block could mint tokens with `/hb`** ([#7](https://github.com/HungerNet/HungerBridge/issues/7)).

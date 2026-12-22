@@ -1,7 +1,7 @@
 # HungerBridge
 
-HungerBridge is a server-side **Paper / Purpur / Folia** plugin and **Fabric** mod that exposes
-a small, authenticated HTTP API for running console commands (with their output), writing
+HungerBridge is a server-side **Paper / Purpur / Folia** plugin and **Fabric** / **NeoForge**
+mod that exposes a small, authenticated HTTP API for running console commands (with their output), writing
 to the server log, streaming the console and reading server, world and JVM metrics, without
 RCON.
 
@@ -12,24 +12,24 @@ RCON.
 
 ## Supported platforms
 
-| Minecraft | Paper / Purpur | Folia | Fabric (Loader ≥ 0.19.2, no Fabric API needed) | Java |
-|---|---|---|---|---|
-| 1.21.11 | ✅ | ✅ | ✅ | 21+ |
-| 26.1.2 | ✅ | ✅ | ✅ | 25+ |
-| 26.2 | ✅ | ✅ (Folia beta) | ✅ | 25+ |
-| 26.3 | ✅ | ✅ (Folia alpha) | ✅ | 25+ |
-| 26.4, 26.4.1 | ✅ | ⏳ | ✅ | 25+ |
+| Minecraft | Paper / Purpur | Folia | Fabric (Loader ≥ 0.19.2, no Fabric API needed) | NeoForge | Java |
+|---|---|---|---|---|---|
+| 1.21.11 | ✅ | ✅ | ✅ | ✅ (≥ 21.11.42) | 21+ |
+| 26.1.2 | ✅ | ✅ | ✅ | ✅ | 25+ |
+| 26.2 | ✅ | ✅ (Folia beta) | ✅ | ✅ | 25+ |
+| 26.3 | ✅ | ✅ (Folia alpha) | ✅ | ✅ | 25+ |
+| 26.4, 26.4.1 | ✅ | ⏳ | ✅ | ✅ (NeoForge beta) | 25+ |
 
 **One jar for everything**: the same `HungerBridge-<version>.jar` goes into `plugins/` on
 Paper, Purpur and Folia (the threading model is detected at runtime) and into `mods/` on
-Fabric (Fabric Loader picks the matching Minecraft runtime inside it). Every cell is
+Fabric and NeoForge (the loader picks the matching runtime inside it). Every cell is
 boot-tested in CI on a real server with that one jar (see [BUILDING.md](BUILDING.md#ci));
-⏳ = Folia has not published that version yet. Forge and NeoForge are not supported.
+⏳ = Folia has not published that version yet. Forge is not supported.
 
 ## Quick start
 
 1. Download the jar from Modrinth (the same file for every loader and version), put it into
-   `plugins/` (Paper/Purpur/Folia) or `mods/` (Fabric) and start the server. Configuration
+   `plugins/` (Paper/Purpur/Folia) or `mods/` (Fabric/NeoForge) and start the server. Configuration
    is generated in `plugins/HungerBridge/` or `config/HungerBridge/`.
 2. Add a policy to `policies.yaml` if the shipped read-only `default` policy is not enough,
    then run `/hb reload`:
@@ -80,7 +80,7 @@ print(server.sendCommand('list'))
 ## Console output
 
 HungerBridge writes its own messages as the `HungerBridge` logger, so every loader shows
-`[HungerBridge] …`. Log lines written through the API carry the caller's level, thread and
+`[HungerBridge] …` (NeoForge: `[HungerBridge/HUNGERBRIDGE]: …`). Log lines written through the API carry the caller's level, thread and
 logger. On Fabric (vanilla console layout):
 
 ```text
@@ -88,7 +88,8 @@ logger. On Fabric (vanilla console layout):
 [10:53:54] [CustomThread/CUSTOMLEVEL]: [CustomLogger] example message
 ```
 
-Paper prints the same messages in its own layout (`[10:53:54 CUSTOMLEVEL]: [CustomLogger] example message`).
+Paper prints the same messages in its own layout (`[10:53:54 CUSTOMLEVEL]: [CustomLogger] example message`),
+and so does NeoForge (`[10:53:54] [CustomThread/CUSTOMLEVEL] [CustomLogger/HUNGERBRIDGE]: example message`).
 The log stream (`GET /server/stream`) uses the first format on every loader.
 
 `/hb` output uses one visual language on all loaders: a `HungerBridge »` header, then

@@ -5,7 +5,7 @@
 ``--artifacts`` contains the jar and the ``target.json`` written by the build
 (``./gradlew build`` -> ``build/libs/``): ``{"loaders": [...], "game_versions": [...]}``.
 Loaders and game versions come from that metadata, never from file names. The jar becomes
-ONE Modrinth version listing every loader (paper, purpur, folia, fabric) and every supported
+ONE Modrinth version listing every loader (paper, purpur, folia, fabric, neoforge) and every supported
 Minecraft version; HungerBridgePy's ``findRelease`` selects it by that metadata. If a version
 with this version number already exists, nothing is uploaded, so the job can be re-run.
 ``--dry-run`` prints what would be uploaded without a token.

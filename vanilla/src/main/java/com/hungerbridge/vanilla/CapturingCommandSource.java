@@ -1,4 +1,4 @@
-package com.hungerbridge.fabric;
+package com.hungerbridge.vanilla;
 
 import net.minecraft.commands.CommandSource;
 import net.minecraft.network.chat.Component;
