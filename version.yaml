@@ -1,6 +1,21 @@
 run: true
-version: "5-alpha.6"
+version: "5-alpha.7"
 description: |
+  Security hardening after an audit of the whole code base. Updating is recommended, especially if the API is reachable from other machines.
+
   Fixed:
-  - Fabric and NeoForge: the Minecraft server crashed at startup when HungerBridge's port was taken (for example by a second server on the same machine), or when `config.yaml` was invalid. It now starts without the API, and the log says what to change
-  - Paper, Purpur and Folia show the same message instead of a stack trace
+  - A built-in `moderator` policy with `server.run` applied when `policies.yaml` didn't define one or was invalid
+  - Rotating an expired token, or a `default-expiry` that isn't a number, made tokens valid forever
+  - Paper, Purpur and Folia: a data pack function could use `/hb` to create, rotate, revoke or remove tokens
+  - Unauthenticated requests could block the API or fill the disk, and use up another token's rate limit
+  - Log streams stayed open after their token was revoked or had expired, and large log messages could use up the server's memory
+  - Audit log entries could be forged or hidden
+
+  Added:
+  - `trusted-proxies` in `security.yaml`: set it if the API is behind a reverse proxy, otherwise every client counts as 127.0.0.1
+  - Signatures that cover the query string, and size limits for commands, log messages and streams
+
+  Before updating:
+  - Tokens of the policy `moderator` lose their permissions unless `policies.yaml` defines that policy
+  - `/hb` only works when typed on the console or sent through RCON, not from other plugins
+  - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md
