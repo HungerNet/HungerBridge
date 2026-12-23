@@ -107,7 +107,7 @@ the unit and protocol jobs. `build/libs/target.json` holds the release metadata
 | `protocol` | starts `./gradlew :common:standaloneBridge` (the real HTTP stack with a fake game), runs HungerBridgePy's unit tests and its live suite against it |
 | `build` | `./gradlew build`; uploads the universal jar with `target.json` |
 | `boot` | the **same jar** on Paper, Purpur, Folia, Fabric and NeoForge (the newest build, stable if there is one) for every supported Minecraft version: `ci/boot_test.py` downloads the real server, installs the jar, boots it and checks the console and the full live suite (below). Folia 26.4.x is skipped until Folia publishes it |
-| `publish` | on push to `main` with `run: true` in `version.yaml`: `ci/publish_modrinth.py` publishes one Modrinth version listing all loaders and game versions (needs the `MODRINTH_TOKEN` secret; an existing version number is skipped) and creates the GitHub release with the jar |
+| `publish` | on push to `main` (or started by hand there) with `run: true` in `version.yaml`: `ci/publish_modrinth.py` publishes one Modrinth version listing all loaders and game versions (needs the `MODRINTH_TOKEN` secret; an existing version number is skipped) and creates the GitHub release with the jar (an existing one is left as it is) |
 
 `protocol` and `boot` test against HungerBridgePy's `main`. For a change that spans both
 repositories, give both branches the same name: the pull request then uses that client branch.

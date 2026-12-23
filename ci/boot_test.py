@@ -19,7 +19,8 @@ wait for "Done", then over the real server console:
 7. Fabric and NeoForge: ``reload`` re-reads the configuration and keeps ``/hb`` working;
 8. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
    the server, which also checks streaming, resume, normalization and errors;
-9. stop the server with the ``stop`` console command.
+9. stop the server with the ``stop`` console command;
+10. start it again with the port taken: the Minecraft server runs, without the API.
 
 Requires only the standard library plus an installed HungerBridgePy. Exit code 0 = pass.
 """
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -109,11 +111,11 @@ def installServer(loader: str, minecraft: str, loader_version: str, workdir: Pat
 class Server:
     """The server process; stdout is mirrored to console.log and kept in memory."""
 
-    def __init__(self, workdir: Path, java: str, memory: str, launch: list, port: int):
+    def __init__(self, workdir: Path, java: str, memory: str, launch: list, port: int, log: str = "console.log"):
         self.workdir = workdir
         self.port = port
         self.lines: list = []
-        self.log = open(workdir / "console.log", "w", encoding="utf-8")
+        self.log = open(workdir / log, "w", encoding="utf-8")
         self.process = subprocess.Popen([java, f"-Xmx{memory}", *launch, "nogui"], cwd=workdir,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -205,6 +207,25 @@ def consoleChecks(server: Server, loader: str, minecraft: str) -> None:
     line = server.waitFor(pattern, 15, mark).group(0)
     check(True, f"custom logger line on the console: {line}")
     client.close()
+
+
+def portTakenChecks(workdir: Path, args, launch: list) -> None:
+    """Without its port HungerBridge gives up, but the Minecraft server keeps running (#34)."""
+    with socket.socket() as other:
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        other.bind(("127.0.0.1", args.port))
+        other.listen()
+        server = Server(workdir, args.java, args.memory, launch, args.port, "console-port-taken.log")
+        try:
+            server.waitFor(r"Done \(", args.boot_timeout)
+            server.waitFor(rf"The HTTP API is off: Can't listen on 127\.0\.0\.1:{args.port} .*config\.yaml", 60)
+            mark = server.mark()
+            server.send("say still here")
+            server.waitFor(r"still here", 30, mark)
+            check(not any("Exception" in line and "hungerbridge" in line.lower() for line in server.lines), "a taken port is one message")
+        finally:
+            server.stop()
+        check(server.process.returncode == 0, "and the server runs without the API, until it's stopped")
 
 
 def expectedPlatform(loader: str) -> str:
@@ -332,9 +353,10 @@ def main() -> int:
         result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "live", "tests/test_live.py"],
                                 cwd=args.hungerbridgepy, env=env)
         check(result.returncode == 0, "HungerBridgePy live suite")
-        return 0
     finally:
         server.stop()
+    portTakenChecks(workdir, args, launch)
+    return 0
 
 
 if __name__ == "__main__":

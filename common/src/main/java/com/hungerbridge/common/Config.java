@@ -3,6 +3,7 @@ package com.hungerbridge.common;
 import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.TokenManager;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,13 +50,20 @@ public final class Config {
         this.bindAddress = bindAddress;
     }
 
+    /** @throws IllegalStateException when config.yaml is invalid, with a message for the server's admin */
     public static Config load(Path configDir, Logger logger) {
         try {
             Files.createDirectories(configDir);
             seedRuntimeConfigFromAutogen(configDir, logger);
-            Map<String, Object> main = readYaml(configDir.resolve("config.yaml"));
-            if (main == null) throw new IllegalStateException("config.yaml must be a YAML mapping");
-            int port = ((Number) main.getOrDefault("port", 1913)).intValue();
+            Path file = configDir.resolve("config.yaml");
+            Map<String, Object> main;
+            try {
+                main = readYaml(file);
+            } catch (YAMLException e) {
+                throw new IllegalStateException(file + " is not valid YAML: " + e.getMessage(), e);
+            }
+            if (main == null) throw new IllegalStateException(file + " must be a YAML mapping");
+            int port = port(main, 1913, file);
             String bind = String.valueOf(main.getOrDefault("bind-address", "127.0.0.1")).trim();
             Config cfg = new Config(configDir, port, bind.isEmpty() ? "127.0.0.1" : bind);
             cfg.apply(main, logger);
@@ -78,7 +86,7 @@ public final class Config {
             if (logger != null) logger.warn("config.yaml must be a YAML mapping; nothing was reloaded");
             return false;
         }
-        int newPort = ((Number) main.getOrDefault("port", port)).intValue();
+        int newPort = port(main, port, configDir.resolve("config.yaml"));
         String newBind = String.valueOf(main.getOrDefault("bind-address", bindAddress)).trim();
         if (newPort != port || !newBind.equals(bindAddress)) {
             if (logger != null) logger.warn("port and bind-address changes take effect after a server restart");
@@ -116,6 +124,11 @@ public final class Config {
         rateLimitSettings = TokenManager.loadRateLimitSettings(configDir);
         tokensConfig = TokensConfig.load(configDir, logger);
         if (tokenManager != null) tokenManager.setDebug(debug);
+    }
+
+    private static int port(Map<String, Object> main, int fallback, Path file) {
+        if (main.getOrDefault("port", fallback) instanceof Number port) return port.intValue();
+        throw new IllegalStateException("port must be a number in " + file);
     }
 
     /** The YAML mapping in {@code file}, {@code null} if the file is missing or not a mapping. */

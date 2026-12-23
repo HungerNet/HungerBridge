@@ -49,7 +49,13 @@ public final class HungerBridgePlugin extends JavaPlugin {
         // /server/stop: Bukkit.shutdown() must run on the main thread (Paper) or the
         // global region thread (Folia), exactly like the vanilla /stop command.
         bridgeServer = new BridgeServer(configDir, config, logger, executor, () -> scheduler.runGlobal(Bukkit::shutdown));
-        bridgeServer.start();
+        try {
+            bridgeServer.start();
+        } catch (IllegalStateException e) {
+            logger.error("The HTTP API is off: " + e.getMessage());
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         PaperCommandRegistrar.register(this, bridgeServer);
 

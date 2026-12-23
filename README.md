@@ -5,7 +5,8 @@ mod that exposes a small, authenticated HTTP API for running console commands (w
 to the server log, streaming the console and reading server, world and JVM metrics, without
 RCON.
 
-* Download: **[Modrinth](https://modrinth.com/project/hungerbridge)**, the only release channel.
+* Download: **[Modrinth](https://modrinth.com/project/hungerbridge)**. The same jar is attached to the
+  [GitHub releases](https://github.com/HungerNet/HungerBridge/releases).
 * Python client: [HungerBridgePy](https://github.com/HungerNet/HungerBridgePy) (`pip install hungerbridge`).
 * API reference: [ENDPOINTS.md](ENDPOINTS.md) (protocol v2). Upgrading from 4.x:
   [docs/migrating-to-5.md](docs/migrating-to-5.md).

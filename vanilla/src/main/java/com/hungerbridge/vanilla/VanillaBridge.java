@@ -60,19 +60,33 @@ public final class VanillaBridge {
         commands.register(dispatcher, CommandConstants.ALIAS);
     }
 
+    /** An exception here would stop the Minecraft server, so problems are only logged. */
     public void start(MinecraftServer server, Path configDir, String bridgeVersion) {
         logAppender = PlatformLogAppender.install("HungerBridgeLogAppender");
+        TokenManager tokens = null;
+        try {
+            Config config = Config.load(configDir, log);
+            tokens = new TokenManager(configDir, log);
+            start(server, configDir, config, tokens, bridgeVersion);
+        } catch (RuntimeException e) {
+            log.error("The HTTP API is off: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            if (tokens != null) tokens.shutdown();
+            PlatformLogAppender.uninstall(logAppender);
+            logAppender = null;
+        }
+    }
 
-        Config config = Config.load(configDir, log);
-        config.setTokenManager(new TokenManager(configDir, log));
+    private void start(MinecraftServer server, Path configDir, Config config, TokenManager tokens, String bridgeVersion) {
+        config.setTokenManager(tokens);
         config.setPlatform(platform);
         config.setMinecraftVersion(server.getServerVersion());
         config.setBridgeVersion(bridgeVersion);
 
         // halt(false) is what the vanilla /stop command uses; safe to call off-thread.
-        bridgeServer = new BridgeServer(configDir, config, log,
+        BridgeServer bridge = new BridgeServer(configDir, config, log,
                 new VanillaCommandExecutor(server, ticks, dayTime), () -> server.halt(false));
-        bridgeServer.start();
+        bridge.start();
+        bridgeServer = bridge;
         log.info("Enabled (" + platform + ", Minecraft " + config.getMinecraftVersion()
                 + ", HungerBridge " + config.getVersion() + ")");
     }

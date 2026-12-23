@@ -24,6 +24,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -72,14 +73,21 @@ public final class BridgeServer {
         this.minecraftStopHandler = minecraftStopHandler;
     }
 
+    /**
+     * @throws IllegalStateException when the address can't be used, with a message for the
+     *                               server's admin; Minecraft must keep running then
+     */
     public synchronized void start() {
         if (server != null) return;
 
         String bindAddress = config.getBindAddress() != null && !config.getBindAddress().isBlank() ? config.getBindAddress() : "127.0.0.1";
         try {
             server = HttpServer.create(new InetSocketAddress(bindAddress, config.getPort()), 0);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to bind HungerBridge HTTP server to " + bindAddress + ":" + config.getPort(), e);
+        } catch (IOException | IllegalArgumentException e) {
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            String fix = e instanceof BindException ? "Another program may use the port; every server on a machine needs its own. " : "";
+            throw new IllegalStateException("Can't listen on " + bindAddress + ":" + config.getPort() + " (" + reason + "). " + fix
+                    + "Change port or bind-address in " + configDir.resolve("config.yaml") + " and restart the server", e);
         }
 
         AtomicInteger threadIds = new AtomicInteger();

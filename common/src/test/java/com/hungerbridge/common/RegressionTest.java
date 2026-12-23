@@ -105,4 +105,31 @@ public final class RegressionTest {
         assertEquals(BridgeMessage.error("No active token with id nope"),
                 CommonCommandHandler.handle(server, new String[] {"token", "rotate", "nope"}).get(1));
     }
+
+    @Test
+    public void anAddressThatCannotBeUsedSaysWhatToChange() throws Exception {
+        // Regression (#34): on Fabric and NeoForge a port in use stopped the Minecraft server.
+        try (var taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            String port = String.valueOf(taken.getLocalPort());
+            for (String yaml : List.of("port: " + port, "port: 70000", "port: 0\nbind-address: not.a.host.invalid", "port: 0\nbind-address: 192.0.2.1")) {
+                Path dir = Files.createTempDirectory("hb-port");
+                Files.writeString(dir.resolve("config.yaml"), yaml + "\n");
+                BridgeServer server = new BridgeServer(dir, Config.load(dir, entry -> {}), entry -> {}, new com.hungerbridge.common.testing.FakeExecutor());
+                String message = assertThrows(IllegalStateException.class, server::start, yaml).getMessage();
+                assertTrue(message.contains(dir.resolve("config.yaml").toString()), message);
+                assertEquals(yaml.contains(port), message.contains(":" + port + " (Address already in use)"), message);
+                server.stop();
+            }
+        }
+    }
+
+    @Test
+    public void anInvalidConfigNamesTheFile() throws Exception {
+        for (String yaml : List.of("port: [1", "port: abc", "port:", "just text")) {
+            Path file = Files.createTempDirectory("hb-config").resolve("config.yaml");
+            Files.writeString(file, yaml + "\n");
+            String message = assertThrows(IllegalStateException.class, () -> Config.load(file.getParent(), entry -> {}), yaml).getMessage();
+            assertTrue(message.contains(file.toString()), message);
+        }
+    }
 }

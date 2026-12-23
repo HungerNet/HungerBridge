@@ -1,12 +1,6 @@
 run: true
-version: "5-alpha.5"
+version: "5-alpha.6"
 description: |
-  **NeoForge support.** The same universal `HungerBridge-5-alpha.5.jar` now runs on Paper, Purpur, Folia, Fabric
-  and NeoForge across Minecraft 1.21.11, 26.1.2, 26.2, 26.3, 26.4 and 26.4.1.
-  Added:
-  - NeoForge for every supported Minecraft version (1.21.11 needs NeoForge 21.11.42 or newer; NeoForge for 26.4.x is still in beta)
-
   Fixed:
-  - Security, Fabric: a command block could create, rotate or remove tokens with `/hb`; it is now limited to the server console and RCON
-  - Fabric 26.x: data packs were unloaded at startup (`No starting jigsaw minecraft:city_anchor`, missing loot tables, recipes and tags)
-  > Folia 26.4.x is not supported until Folia publishes a build for it.
+  - Fabric and NeoForge: the Minecraft server crashed at startup when HungerBridge's port was taken (for example by a second server on the same machine), or when `config.yaml` was invalid. It now starts without the API, and the log says what to change
+  - Paper, Purpur and Folia show the same message instead of a stack trace

@@ -1,5 +1,14 @@
 # Changelog
 
+## 5-alpha.6
+
+### Fixed
+* **Fabric and NeoForge: the Minecraft server crashed at startup when the port was taken**, for
+  example by a second server on the same machine ([#34](https://github.com/HungerNet/HungerBridge/issues/34)).
+  The same happened with an invalid `config.yaml`, `port` or `bind-address`. The server now starts
+  without the API, and the log says what to change. On Paper, Purpur and Folia, which kept running
+  already, that message replaces a stack trace.
+
 ## 5-alpha.5: NeoForge
 
 ### Added

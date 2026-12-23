@@ -1,4 +1,4 @@
-"""Publish the universal HungerBridge jar to Modrinth (the only release channel).
+"""Publish the universal HungerBridge jar to Modrinth.
 
     MODRINTH_TOKEN=... python ci/publish_modrinth.py --version 5-alpha.1 --type alpha --description "Alpha 1 release" --artifacts release/
 
