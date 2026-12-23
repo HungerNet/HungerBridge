@@ -11,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -20,12 +19,10 @@ import java.util.Map;
  * the templates bundled at {@code /autogen/*}; existing files are never overwritten.
  *
  * <p>{@link #load} and {@link #reload} share one parser. A reload applies everything that can
- * change at runtime (debug flag, player list cap, IP filter, rate limits, policies);
+ * change at runtime (debug flag, player list cap, everything in security.yaml, policies);
  * {@code port} and {@code bind-address} need a restart and are reported as such.
  */
 public final class Config {
-
-    static final List<String> DEFAULT_ALLOWED_IPS = List.of("127.0.0.1", "::1");
 
     private final Path configDir;
     private final int port;
@@ -33,10 +30,8 @@ public final class Config {
 
     private volatile int playersMaxList;
     private volatile boolean debug;
-    private volatile List<String> allowedRemoteIps = DEFAULT_ALLOWED_IPS;
-    private volatile String ipMode = "whitelist";
-    private volatile TokenManager.RateLimitSettings rateLimitSettings = TokenManager.loadRateLimitSettings(null);
-    private volatile TokensConfig tokensConfig = TokensConfig.defaults();
+    private volatile SecurityConfig security = SecurityConfig.defaults();
+    private volatile TokensConfig tokensConfig = TokensConfig.empty();
 
     // set by the platform after loading
     private String platform = "unknown";
@@ -66,64 +61,62 @@ public final class Config {
             int port = port(main, 1913, file);
             String bind = String.valueOf(main.getOrDefault("bind-address", "127.0.0.1")).trim();
             Config cfg = new Config(configDir, port, bind.isEmpty() ? "127.0.0.1" : bind);
-            cfg.apply(main, logger);
+            cfg.apply(main);
+            // An unusable file must never grant more than its administrator wrote: localhost only, no policies.
+            try {
+                cfg.security = SecurityConfig.parse(readYaml(configDir.resolve("security.yaml")), logger);
+            } catch (IOException | YAMLException e) {
+                if (logger != null) logger.error("security.yaml could not be read, using localhost-only defaults: " + e.getMessage());
+            }
+            try {
+                cfg.tokensConfig = TokensConfig.load(configDir, logger);
+            } catch (IOException e) {
+                if (logger != null) logger.error("No token has permissions until this is fixed and reloaded: " + e.getMessage());
+            }
             return cfg;
         } catch (IOException e) {
             throw new RuntimeException("Failed to load HungerBridge config from " + configDir, e);
         }
     }
 
-    /** Re-reads the files. Returns false (and keeps the previous values) if a file is invalid. */
+    /** Re-reads the files. Returns false and keeps <b>all</b> previous values if any file is invalid. */
     public synchronized boolean reload(Logger logger) {
         Map<String, Object> main;
+        SecurityConfig newSecurity;
+        TokensConfig newPolicies;
+        int newPort;
         try {
             main = readYaml(configDir.resolve("config.yaml"));
-        } catch (Exception e) {
-            if (logger != null) logger.warn("config.yaml could not be read: " + e.getMessage());
+            if (main == null) throw new IOException("config.yaml must be a YAML mapping");
+            newPort = port(main, port, configDir.resolve("config.yaml"));
+            newSecurity = SecurityConfig.parse(readYaml(configDir.resolve("security.yaml")), logger);
+            newPolicies = TokensConfig.load(configDir, logger);
+        } catch (IOException | RuntimeException e) {
+            if (logger != null) logger.warn("Nothing was reloaded, the previous configuration stays active: " + e.getMessage());
             return false;
         }
-        if (main == null) {
-            if (logger != null) logger.warn("config.yaml must be a YAML mapping; nothing was reloaded");
-            return false;
-        }
-        int newPort = port(main, port, configDir.resolve("config.yaml"));
         String newBind = String.valueOf(main.getOrDefault("bind-address", bindAddress)).trim();
         if (newPort != port || !newBind.equals(bindAddress)) {
             if (logger != null) logger.warn("port and bind-address changes take effect after a server restart");
         }
-        apply(main, logger);
+        security = newSecurity;
+        tokensConfig = newPolicies;
+        apply(main);
         if (logger != null) logger.info("Configuration reloaded");
         return true;
     }
 
-    @SuppressWarnings("unchecked")
-    private void apply(Map<String, Object> main, Logger logger) {
+    private void apply(Map<String, Object> main) {
         debug = Boolean.parseBoolean(String.valueOf(main.getOrDefault("debug", false)));
         Object players = main.get("players");
         playersMaxList = players instanceof Map<?, ?> p && p.get("max-list") instanceof Number n ? n.intValue() : 50;
+        configureTokenManager();
+    }
 
-        List<String> ips = DEFAULT_ALLOWED_IPS;
-        String mode = "whitelist";
-        try {
-            Map<String, Object> security = readYaml(configDir.resolve("security.yaml"));
-            if (security != null && security.get("ips") instanceof Map<?, ?> ipsNode) {
-                if (ipsNode.get("mode") != null) mode = String.valueOf(ipsNode.get("mode")).trim();
-                if (ipsNode.get("list") instanceof List<?> list) {
-                    ips = new ArrayList<>();
-                    for (Object item : list) {
-                        String value = item == null ? "" : String.valueOf(item).trim();
-                        if (!value.isEmpty()) ips.add(value);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            if (logger != null) logger.warn("security.yaml could not be read, using localhost-only defaults: " + e.getMessage());
-        }
-        allowedRemoteIps = List.copyOf(ips);
-        ipMode = mode;
-        rateLimitSettings = TokenManager.loadRateLimitSettings(configDir);
-        tokensConfig = TokensConfig.load(configDir, logger);
-        if (tokenManager != null) tokenManager.setDebug(debug);
+    private void configureTokenManager() {
+        if (tokenManager == null) return;
+        tokenManager.setDebug(debug);
+        tokenManager.setAllowedSkewSeconds(security.skewSeconds());
     }
 
     private static int port(Map<String, Object> main, int fallback, Path file) {
@@ -155,11 +148,11 @@ public final class Config {
         if (logger != null && !copied.isEmpty()) logger.info("Created default " + String.join(", ", copied) + " in " + dir);
     }
 
+    /** Fails closed: anything but an IP address is refused, also in blacklist mode. */
     public boolean isRemoteAllowed(String remoteIp) {
-        if (remoteIp == null || remoteIp.isBlank()) return false;
-        List<String> list = allowedRemoteIps;
-        boolean listed = list.stream().anyMatch(entry -> IpMatcher.matches(entry, remoteIp));
-        return "blacklist".equals(ipMode.toLowerCase(Locale.ROOT)) ? !listed : listed;
+        if (!IpMatcher.isAddress(remoteIp)) return false;
+        SecurityConfig current = security;
+        return IpMatcher.matchesAny(current.ips(), remoteIp) != current.blacklist();
     }
 
     public Path getConfigDir() { return configDir; }
@@ -167,9 +160,8 @@ public final class Config {
     public String getBindAddress() { return bindAddress; }
     public int getPlayersMaxList() { return playersMaxList; }
     public boolean isDebug() { return debug; }
-    public List<String> getAllowedRemoteIps() { return allowedRemoteIps; }
-    public String getIpMode() { return ipMode; }
-    public TokenManager.RateLimitSettings getRateLimitSettings() { return rateLimitSettings; }
+    public SecurityConfig getSecurity() { return security; }
+    public TokenManager.RateLimitSettings getRateLimitSettings() { return security.rateLimits(); }
     public TokensConfig getTokensConfig() { return tokensConfig; }
 
     public String getPlatform() { return platform; }
@@ -183,6 +175,6 @@ public final class Config {
 
     public void setTokenManager(TokenManager tokenManager) {
         this.tokenManager = tokenManager;
-        if (tokenManager != null) tokenManager.setDebug(debug);
+        configureTokenManager();
     }
 }

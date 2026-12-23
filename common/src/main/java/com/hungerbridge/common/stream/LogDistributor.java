@@ -25,6 +25,9 @@ import java.util.regex.Pattern;
  *       order: replayed events first, then live events with higher sequence numbers.</li>
  *   <li>A client that falls {@value StreamConnection#QUEUE_SIZE} events behind is disconnected
  *       instead of silently losing events; it resumes from its last event id.</li>
+ *   <li>Memory is bounded: the ring holds {@value #RING_SIZE} events or
+ *       {@value #MAX_RING_CHARS} characters, whichever comes first, and a message longer than
+ *       {@value #MAX_TEXT} characters is cut.</li>
  *   <li>Pickup passkeys are redacted before an event is stored or sent.</li>
  * </ul>
  */
@@ -32,6 +35,12 @@ public final class LogDistributor {
 
     public static final int RING_SIZE = 1000;
     public static final int MAX_CLIENTS = 64;
+    /** Streams per token, so that one client can't take all of {@link #MAX_CLIENTS}. */
+    public static final int MAX_CLIENTS_PER_OWNER = 16;
+    /** Characters kept of one message, and of one stack trace. */
+    static final int MAX_TEXT = 32 * 1024;
+    /** Characters of all buffered events together: the buffer lives in the Minecraft server's heap. */
+    public static final long MAX_RING_CHARS = 8L * 1024 * 1024;
     static final long KEEPALIVE_SECONDS = 15;
 
     private static final Pattern PASSKEY = Pattern.compile("(?i)(passkey=)[0-9a-f]+");
@@ -41,7 +50,10 @@ public final class LogDistributor {
     private final Object lock = new Object();
     private final ArrayDeque<LogEvent> ring = new ArrayDeque<>(RING_SIZE);
     private final List<StreamConnection> clients = new ArrayList<>();
+    /** Closed connections whose writer thread has not finished yet; they still count as clients. */
+    private final List<StreamConnection> closing = new ArrayList<>();
     private long seq;
+    private long ringChars;
     private ScheduledExecutorService keepalive;
 
     private LogDistributor() {}
@@ -63,13 +75,14 @@ public final class LogDistributor {
     }
 
     public LogEvent publish(long time, String level, String thread, String logger, String message, String throwable) {
-        String safeMessage = redact(message == null ? "" : message);
-        String safeThrowable = throwable == null ? null : redact(throwable);
+        String safeMessage = cut(redact(message == null ? "" : message));
+        String safeThrowable = throwable == null ? null : cut(redact(throwable));
         String line = LineFormat.format(time, level, thread, logger, safeMessage, safeThrowable);
         synchronized (lock) {
             LogEvent event = new LogEvent(++seq, time, level, thread, logger, safeMessage, safeThrowable, line);
             ring.addLast(event);
-            while (ring.size() > RING_SIZE) ring.removeFirst();
+            ringChars += event.weight();
+            while (ring.size() > RING_SIZE || ringChars > MAX_RING_CHARS) ringChars -= ring.removeFirst().weight();
             for (StreamConnection client : List.copyOf(clients)) client.offer(event);
             return event;
         }
@@ -100,14 +113,22 @@ public final class LogDistributor {
     public record Subscription(StreamConnection connection, List<LogEvent> replay, boolean gap, long seq) {}
 
     public static final class TooManyClientsException extends Exception {
-        TooManyClientsException() {
-            super("Too many active log streams (" + MAX_CLIENTS + ")");
+        TooManyClientsException(String limit) {
+            super("Too many active log streams (" + limit + ")");
         }
     }
 
     public Subscription subscribe(Resume resume) throws TooManyClientsException {
+        return subscribe(resume, null);
+    }
+
+    /** @param owner the token that streams; {@code null} is not limited per owner */
+    public Subscription subscribe(Resume resume, String owner) throws TooManyClientsException {
         synchronized (lock) {
-            if (clients.size() >= MAX_CLIENTS) throw new TooManyClientsException();
+            if (clients.size() + closing.size() >= MAX_CLIENTS) throw new TooManyClientsException(Integer.toString(MAX_CLIENTS));
+            if (owner != null && java.util.stream.Stream.concat(clients.stream(), closing.stream()).filter(c -> owner.equals(c.owner())).count() >= MAX_CLIENTS_PER_OWNER) {
+                throw new TooManyClientsException(MAX_CLIENTS_PER_OWNER + " per token");
+            }
             List<LogEvent> replay = new ArrayList<>();
             boolean gap = false;
             if (resume.epoch() == null) {
@@ -124,7 +145,7 @@ public final class LogDistributor {
                 long firstAvailable = ring.isEmpty() ? seq + 1 : ring.peekFirst().seq();
                 gap = after < seq && firstAvailable > after + 1;
             }
-            StreamConnection connection = new StreamConnection(this);
+            StreamConnection connection = new StreamConnection(this, owner);
             clients.add(connection);
             ensureKeepalive();
             return new Subscription(connection, replay, gap, seq);
@@ -134,6 +155,13 @@ public final class LogDistributor {
     void unregister(StreamConnection connection) {
         synchronized (lock) {
             clients.remove(connection);
+            if (connection.isWriterAttached()) closing.add(connection);
+        }
+    }
+
+    void writerFinished(StreamConnection connection) {
+        synchronized (lock) {
+            closing.remove(connection);
         }
     }
 
@@ -169,7 +197,10 @@ public final class LogDistributor {
             synchronized (lock) {
                 all = List.copyOf(clients);
             }
-            for (StreamConnection c : all) c.offer(StreamConnection.KEEPALIVE);
+            for (StreamConnection c : all) {
+                c.closeIfStuck();
+                c.offer(StreamConnection.KEEPALIVE);
+            }
         }, KEEPALIVE_SECONDS, KEEPALIVE_SECONDS, TimeUnit.SECONDS);
     }
 
@@ -177,6 +208,12 @@ public final class LogDistributor {
         byte[] bytes = new byte[4];
         new SecureRandom().nextBytes(bytes);
         return HexFormat.of().formatHex(bytes);
+    }
+
+    private static String cut(String text) {
+        if (text.length() <= MAX_TEXT) return text;
+        int end = Character.isHighSurrogate(text.charAt(MAX_TEXT - 1)) ? MAX_TEXT - 1 : MAX_TEXT;
+        return text.substring(0, end) + "... [" + (text.length() - end) + " more characters]";
     }
 
     static String redact(String text) {

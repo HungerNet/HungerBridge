@@ -16,6 +16,7 @@ wait for "Done", then over the real server console:
 5. ``locate structure minecraft:ancient_city``: no "No starting jigsaw" error, i.e. the
    world's data packs (structure templates) are still loaded with HungerBridge enabled;
 6. a command block running ``hb token create`` must not create a token (/hb is console only);
+   and neither must a scheduled data pack function, which runs as the server itself;
 7. Fabric and NeoForge: ``reload`` re-reads the configuration and keeps ``/hb`` working;
 8. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
    the server, which also checks streaming, resume, normalization and errors;
@@ -289,6 +290,35 @@ def consoleOnlyChecks(server: Server) -> None:
     check(not minted, f"a command block cannot create tokens with /hb ({minted})")
 
 
+FUNCTION_TOKEN = "ci-function"
+
+
+def writeDataPack(workdir: Path) -> None:
+    """Functions for functionChecks. The macro is parsed when it runs, i.e. when /hb exists."""
+    pack = workdir / "world" / "datapacks" / "hbci"
+    functions = pack / "data" / "hbci" / "function"
+    functions.mkdir(parents=True, exist_ok=True)
+    (pack / "pack.mcmeta").write_text(json.dumps(
+        {"pack": {"description": "HungerBridge boot test", "pack_format": 94, "min_format": 94, "max_format": 9999}}))
+    (functions / "macro.mcfunction").write_text("$hb token create $(id) admin\n")
+    (functions / "mint.mcfunction").write_text(f'say function-ran\nfunction hbci:macro {{id:"{FUNCTION_TOKEN}"}}\n')
+
+
+def functionChecks(server: Server) -> None:
+    """/hb is console only, also for scheduled functions, whose sender is the console on Paper."""
+    mark = server.mark()
+    server.send("schedule function hbci:mint 1t")
+    time.sleep(3)
+    if not any("function-ran" in line for line in server.since(mark)):   # Folia has no functions
+        print("SKIP functions do not run on this server", flush=True)
+        return
+    server.send("hb token list")
+    server.waitFor(r"Tokens \(\d+\)", 15, mark)
+    time.sleep(1)
+    minted = [line for line in server.since(mark) if FUNCTION_TOKEN in line]
+    check(not minted, f"a data pack function cannot create tokens with /hb ({minted})")
+
+
 def gameDataChecks(server: Server) -> None:
     """The world's data packs must still be loaded once HungerBridge is enabled.
 
@@ -329,6 +359,7 @@ def main() -> int:
     (workdir / "server.properties").write_text(
         "server-ip=127.0.0.1\nonline-mode=false\nspawn-protection=0\nview-distance=4\nsimulation-distance=4\n"
         f"enable-command-block=true\nserver-port={25565 + args.port - DEFAULT_PORT}\n")
+    writeDataPack(workdir)
     plugin = args.loader not in MOD_LOADERS
     target = workdir / ("plugins" if plugin else "mods")
     target.mkdir(exist_ok=True)
@@ -346,6 +377,7 @@ def main() -> int:
         consoleChecks(server, args.loader, args.minecraft)
         gameDataChecks(server)
         consoleOnlyChecks(server)
+        functionChecks(server)
         if not plugin:
             reloadChecks(server)
         env = dict(os.environ, HB_PICKUP_URL=createPickup(server, "ci-live"), HB_EXPECT_MC=args.minecraft,

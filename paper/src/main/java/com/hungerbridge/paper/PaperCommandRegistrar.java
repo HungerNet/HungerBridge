@@ -13,6 +13,7 @@ public final class PaperCommandRegistrar {
         // Register as plugin commands directly. This avoids any Fabric-specific
         // compile-time dependency while keeping the Paper entrypoints functional.
         HbCommand exec = new HbCommand(bridgeServer);
+        plugin.getServer().getPluginManager().registerEvents(exec, plugin);
         var rootCmd = plugin.getCommand(com.hungerbridge.common.CommandConstants.ROOT);
         if (rootCmd != null) {
             rootCmd.setExecutor(exec);

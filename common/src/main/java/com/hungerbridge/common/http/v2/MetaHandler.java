@@ -30,7 +30,8 @@ public final class MetaHandler extends ApiHandler {
                 "minecraft_version", config.getMinecraftVersion(),
                 "bridge_version", config.getVersion(),
                 "port", port.getAsInt(),
-                "protocol_version", BridgeServer.PROTOCOL_VERSION
+                "protocol_version", BridgeServer.PROTOCOL_VERSION,
+                "auth_versions", config.getSecurity().minAuthVersion() > 1 ? java.util.List.of(2) : java.util.List.of(1, 2)
         ));
     }
 }

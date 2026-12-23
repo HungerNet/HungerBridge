@@ -5,24 +5,17 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import com.hungerbridge.common.Logger;
+import com.hungerbridge.common.PrivateFiles;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.AclEntry;
-import java.nio.file.attribute.AclEntryPermission;
-import java.nio.file.attribute.AclEntryType;
-import java.nio.file.attribute.AclFileAttributeView;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.security.InvalidKeyException;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +23,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import org.yaml.snakeyaml.Yaml;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -52,26 +44,18 @@ public final class TokenManager {
         public final BucketConfig pickup = new BucketConfig();
     }
 
-    public static RateLimitSettings loadRateLimitSettings(Path configDir) {
+    /** The {@code rate-limits} of a parsed security.yaml; missing values keep their defaults. */
+    @SuppressWarnings("unchecked")
+    public static RateLimitSettings parseRateLimits(Map<String, Object> security) {
         RateLimitSettings out = new RateLimitSettings();
         out.perIp.burst = 20; out.perIp.rps = 10;
         out.perToken.burst = 10; out.perToken.rps = 5;
         out.pickup.burst = 5; out.pickup.rps = 2;
-
-        if (configDir == null) return out;
-        Path sec = configDir.resolve("security.yaml");
-        if (!Files.exists(sec)) return out;
-        try (java.io.InputStream in = Files.newInputStream(sec)) {
-            Object loaded = new Yaml().load(in);
-            if (!(loaded instanceof Map)) return out;
-            Map<String, Object> root = (Map<String, Object>) loaded;
-            Map<String, Object> rateLimits = root.get("rate-limits") instanceof Map ? (Map<String, Object>) root.get("rate-limits") : null;
-            if (rateLimits == null) return out;
+        if (security != null && security.get("rate-limits") instanceof Map) {
+            Map<String, Object> rateLimits = (Map<String, Object>) security.get("rate-limits");
             readBucket(rateLimits, "per-ip", out.perIp);
             readBucket(rateLimits, "per-token", out.perToken);
             readBucket(rateLimits, "pickup", out.pickup);
-        } catch (Exception ignored) {
-            // fall back to defaults on malformed config
         }
         return out;
     }
@@ -95,18 +79,53 @@ public final class TokenManager {
     }
 
     public static byte[] deriveSecret(byte[] masterKey, byte[] salt, String id) {
-        byte[] effectiveMaster = masterKey == null ? new byte[32] : masterKey;
-        byte[] effectiveSalt = salt == null ? new byte[16] : salt;
-        byte[] prk = hkdfExtract(effectiveMaster, effectiveSalt);
-        byte[] info = id == null ? new byte[0] : id.getBytes(StandardCharsets.UTF_8);
-        return hkdfExpand(prk, info, 32);
+        if (masterKey == null || salt == null || id == null) throw new IllegalArgumentException("masterKey, salt and id are required");
+        return hkdfExpand(hkdfExtract(masterKey, salt), id.getBytes(StandardCharsets.UTF_8), 32);
     }
 
     public static String canonicalRequest(String method, String path, String timestamp, String nonce, String body) {
-        String normalizedMethod = method == null ? "" : method.trim().toUpperCase();
+        String normalizedMethod = method == null ? "" : method.trim().toUpperCase(java.util.Locale.ROOT);
         String normalizedPath = normalizePath(path);
         String canonicalBody = canonicalizeBody(body);
         return normalizedMethod + "\n" + normalizedPath + "\n" + timestamp + "\n" + nonce + "\n" + canonicalBody;
+    }
+
+    /**
+     * The query string as signature version 2 covers it: each {@code key=value} percent-decoded
+     * (UTF-8, {@code +} is a literal plus), sorted by key then value (UTF-16 order), encoded
+     * again with only the RFC 3986 unreserved characters left as they are. Empty without a query.
+     *
+     * @throws IllegalArgumentException an invalid percent escape
+     */
+    public static String canonicalQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) return "";
+        java.util.List<String[]> pairs = new java.util.ArrayList<>();
+        for (String item : rawQuery.split("&")) {
+            if (item.isEmpty()) continue;
+            int eq = item.indexOf('=');
+            pairs.add(new String[] {percentDecode(eq < 0 ? item : item.substring(0, eq)), eq < 0 ? "" : percentDecode(item.substring(eq + 1))});
+        }
+        pairs.sort(java.util.Comparator.<String[], String>comparing(p -> p[0]).thenComparing(p -> p[1]));
+        StringBuilder sb = new StringBuilder();
+        for (String[] p : pairs) {
+            if (!sb.isEmpty()) sb.append('&');
+            sb.append(percentEncode(p[0])).append('=').append(percentEncode(p[1]));
+        }
+        return sb.toString();
+    }
+
+    private static String percentDecode(String s) {
+        return java.net.URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8);
+    }
+
+    private static String percentEncode(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : s.getBytes(StandardCharsets.UTF_8)) {
+            char c = (char) (b & 0xff);
+            if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~') sb.append(c);
+            else sb.append(String.format("%%%02X", (int) c));
+        }
+        return sb.toString();
     }
 
     public static boolean permissionMatches(String node, List<String> permissions) {
@@ -244,7 +263,7 @@ public final class TokenManager {
     private final byte[] masterKey;
 
     private final Map<String, Token> tokens = new ConcurrentHashMap<>();
-    private boolean debugEnabled = false;
+    private volatile boolean debugEnabled = false;
 
     private static final Gson GSON = new Gson();
 
@@ -261,13 +280,11 @@ public final class TokenManager {
         this.pickupsFile = storageDir.resolve("pickups.json");
 
         try {
-            if (!Files.exists(storageDir)) {
-                Files.createDirectories(storageDir);
-                if (logger != null) logger.info("Created storage directory: " + storageDir);
-            } else if (logger != null) logger.info("Using storage directory: " + storageDir);
-            ensureDirectoryPermissions(storageDir, logger);
+            boolean existed = Files.isDirectory(storageDir);
+            PrivateFiles.createDirectory(storageDir);
+            if (logger != null) logger.info((existed ? "Using" : "Created") + " storage directory: " + storageDir);
         } catch (IOException e) {
-            throw new RuntimeException("Failed to create storage directory", e);
+            throw new RuntimeException("Failed to create storage directory " + storageDir + " with owner-only permissions", e);
         }
 
         this.masterKey = loadOrCreateMasterKey();
@@ -275,7 +292,7 @@ public final class TokenManager {
         // pickups persisted in autogen
         loadPickups();
         this.sessionsFile = storageDir.resolve("sessions.json");
-        this.defaultAllowedSkewSeconds = loadAllowedSkewSeconds(configDir);
+        this.sessionsJournal = storageDir.resolve("sessions.journal");
         loadSessions();
 
         // start periodic sweep to remove expired pickups every 5 minutes
@@ -296,13 +313,17 @@ public final class TokenManager {
         Path mk = storageDir.resolve("master.key");
         try {
             if (Files.exists(mk)) {
-                ensureFilePermissions(mk, logger);
+                PrivateFiles.createFile(mk); // restricts the existing file
                 byte[] b = Files.readAllBytes(mk);
+                if (b.length < 32) {
+                    throw new IllegalStateException(mk + " is damaged (" + b.length + " bytes instead of 32). Restore it from a backup, or delete it"
+                            + " and rotate every token");
+                }
                 return b;
             }
             byte[] b = new byte[32];
             new java.security.SecureRandom().nextBytes(b);
-            writeFileAtomicallyWithOwnerOnlyAccess(mk, b, logger);
+            PrivateFiles.write(mk, b);
             if (logger != null) logger.info("Generated master key: " + mk);
             return b;
         } catch (IOException e) {
@@ -327,203 +348,92 @@ public final class TokenManager {
         }
     }
 
-    private void setOwnerOnlyPerms(Path path) {
-        ensureFilePermissions(path, logger);
-    }
-
-    private static void ensureDirectoryPermissions(Path dir, Logger logger) {
-        if (!Files.isDirectory(dir)) {
-            if (logger != null) logger.warn("Path is not a directory: " + dir);
-            return;
-        }
+    /** Reads a JSON map, creating the file when missing. A damaged file is kept as {@code <name>.damaged}. */
+    private <T> Map<String, T> readMap(Path file, Type type) {
         try {
-            if (!Files.isReadable(dir) || !Files.isWritable(dir) || !Files.isExecutable(dir)) {
-                if (logger != null) logger.warn("Storage directory has incorrect permissions; correcting: " + dir);
-                var perms = java.util.EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE);
-                Files.setPosixFilePermissions(dir, perms);
-                if (logger != null) logger.info("Corrected storage directory permissions to rwx------");
+            if (!Files.exists(file)) {
+                PrivateFiles.write(file, "{}".getBytes(StandardCharsets.UTF_8));
+                if (logger != null) logger.info("Created " + file);
+                return Map.of();
             }
-        } catch (UnsupportedOperationException e) {
-            if (logger != null) logger.warn("Filesystem for " + dir + " does not support POSIX permissions; secure owner-only ACLs were not available.");
-        } catch (IOException e) {
-            if (logger != null) logger.error("Failed to correct storage directory permissions on " + dir + ": " + e.getMessage());
-        }
-    }
-
-    private static void ensureFilePermissions(Path file, Logger logger) {
-        if (!Files.isRegularFile(file)) {
-            if (logger != null) logger.warn("Path is not a regular file: " + file);
-            return;
-        }
-        try {
-            Files.setPosixFilePermissions(file, java.util.EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-            return;
-        } catch (UnsupportedOperationException ignored) {
-            // Fall through to ACL-based owner-only permissions on Windows.
-        } catch (IOException e) {
-            if (logger != null) logger.warn("Failed to set file permissions on " + file + ": " + e.getMessage());
-            return;
-        }
-
-        try {
-            AclFileAttributeView aclView = Files.getFileAttributeView(file, AclFileAttributeView.class);
-            if (aclView == null) {
-                if (logger != null) logger.warn("Filesystem for " + file + " does not support POSIX or ACL owner-only permissions; file may remain accessible to other users.");
-                return;
+            PrivateFiles.createFile(file); // restricts the existing file
+            Map<String, T> loaded = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), type);
+            if (loaded == null) return Map.of();
+            loaded.values().removeIf(java.util.Objects::isNull);
+            return loaded;
+        } catch (IOException | RuntimeException e) {
+            if (logger != null) logger.error("Failed to load " + file + ": " + e.getMessage());
+            try {
+                // The next save would replace it.
+                PrivateFiles.write(file.resolveSibling(file.getFileName() + ".damaged"), Files.readAllBytes(file));
+            } catch (IOException ignored) {
+                // nothing left to keep
             }
-            java.util.List<AclEntry> acl = aclView.getAcl();
-            java.nio.file.attribute.UserPrincipal owner = Files.getOwner(file);
-            java.util.List<AclEntry> newAcl = new java.util.ArrayList<>();
-            for (AclEntry entry : acl) {
-                if (entry.principal().equals(owner)) {
-                    newAcl.add(AclEntry.newBuilder(entry)
-                            .setPermissions(java.util.EnumSet.of(AclEntryPermission.READ_DATA, AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA, AclEntryPermission.READ_ATTRIBUTES, AclEntryPermission.WRITE_ATTRIBUTES, AclEntryPermission.READ_NAMED_ATTRS, AclEntryPermission.WRITE_NAMED_ATTRS, AclEntryPermission.READ_ACL, AclEntryPermission.WRITE_ACL, AclEntryPermission.WRITE_OWNER, AclEntryPermission.DELETE, AclEntryPermission.SYNCHRONIZE))
-                            .setType(AclEntryType.ALLOW)
-                            .build());
-                } else if (!entry.principal().equals(owner)) {
-                    // Keep only owner access; drop any other principals.
-                    continue;
-                }
-            }
-            if (newAcl.stream().noneMatch(entry -> entry.principal().equals(owner))) {
-                newAcl.add(AclEntry.newBuilder()
-                        .setPermissions(java.util.EnumSet.of(AclEntryPermission.READ_DATA, AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA, AclEntryPermission.READ_ATTRIBUTES, AclEntryPermission.WRITE_ATTRIBUTES, AclEntryPermission.READ_NAMED_ATTRS, AclEntryPermission.WRITE_NAMED_ATTRS, AclEntryPermission.READ_ACL, AclEntryPermission.WRITE_ACL, AclEntryPermission.WRITE_OWNER, AclEntryPermission.DELETE, AclEntryPermission.SYNCHRONIZE))
-                        .setType(AclEntryType.ALLOW)
-                        .setPrincipal(owner)
-                        .build());
-            }
-            aclView.setAcl(newAcl);
-        } catch (UnsupportedOperationException e) {
-            if (logger != null) logger.warn("Filesystem for " + file + " does not support ACL-based owner-only permissions; secure file permissions could not be enforced.");
-        } catch (IOException e) {
-            if (logger != null) logger.warn("Failed to apply ACL-based owner-only permissions on " + file + ": " + e.getMessage());
+            return Map.of();
         }
-    }
-
-    private static void writeFileAtomicallyWithOwnerOnlyAccess(Path file, byte[] bytes, Logger logger) throws IOException {
-        Path parent = file.getParent();
-        if (parent != null && !Files.exists(parent)) {
-            Files.createDirectories(parent);
-        }
-        try {
-            java.util.Set<PosixFilePermission> perms = java.util.EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-            Files.newByteChannel(file,
-                    java.nio.file.StandardOpenOption.CREATE_NEW,
-                    java.nio.file.StandardOpenOption.WRITE,
-                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
-                    java.nio.file.StandardOpenOption.SYNC).write(java.nio.ByteBuffer.wrap(bytes));
-            Files.setPosixFilePermissions(file, perms);
-            return;
-        } catch (UnsupportedOperationException ignored) {
-            // Fall back to ACL-based owner-only permissions on Windows and non-POSIX filesystems.
-        }
-
-        Files.write(file, bytes);
-        ensureFilePermissions(file, logger);
     }
 
     private void loadTokens() {
-        try {
-            if (!Files.exists(storageDir)) Files.createDirectories(storageDir);
-            if (!Files.exists(tokensFile)) {
-                // create a minimal empty tokens template
-                String tmpl = GSON.toJson(Collections.emptyMap());
-                Files.writeString(tokensFile, tmpl, StandardCharsets.UTF_8);
-                ensureFilePermissions(tokensFile, logger);
-                if (logger != null) logger.info("Created tokens template: " + tokensFile);
-            }
-            ensureFilePermissions(tokensFile, logger);
-            String txt = Files.readString(tokensFile, StandardCharsets.UTF_8);
-            if (txt == null || txt.isBlank()) return;
-            Type type = new TypeToken<Map<String, Token>>(){}.getType();
-            Map<String, Token> loaded = GSON.fromJson(txt, type);
-            if (loaded != null) {
-                tokens.clear();
-                tokens.putAll(loaded);
-                if (logger != null) logger.info("Loaded " + tokens.size() + " tokens from: " + tokensFile);
-            }
-        } catch (Exception e) {
-            if (logger != null) logger.warn("Failed to load tokens: " + e.getMessage());
-        }
+        tokens.putAll(this.<Token>readMap(tokensFile, new TypeToken<Map<String, Token>>(){}.getType()));
+        if (logger != null) logger.info("Loaded " + tokens.size() + " tokens from: " + tokensFile);
     }
+
+    // --- replay cache: sessions.json is a snapshot, sessions.journal the nonces since then ----
 
     private void loadSessions() {
-        // sessions.json stores nonce cache expiries to survive restarts.
+        nonceExpiries.putAll(this.<Long>readMap(sessionsFile, new TypeToken<Map<String, Long>>(){}.getType()));
         try {
-            if (!Files.exists(storageDir)) Files.createDirectories(storageDir);
-            if (!Files.exists(sessionsFile)) {
-                // create empty sessions template
-                String tmpl = GSON.toJson(Collections.emptyMap());
-                Files.writeString(sessionsFile, tmpl, StandardCharsets.UTF_8);
-                setOwnerOnlyPerms(sessionsFile);
-                if (logger != null) logger.info("Created sessions template: " + sessionsFile);
-                return;
+            PrivateFiles.createFile(sessionsJournal);
+            for (String line : Files.readAllLines(sessionsJournal, StandardCharsets.UTF_8)) {
+                int space = line.indexOf(' ');
+                try {
+                    if (space > 0) nonceExpiries.put(line.substring(space + 1), Long.parseLong(line.substring(0, space)));
+                } catch (NumberFormatException ignored) {
+                    // the last line of a server that crashed
+                }
             }
-            String txt = Files.readString(sessionsFile, StandardCharsets.UTF_8);
-            if (txt == null || txt.isBlank()) return;
-            Type type = new TypeToken<Map<String, Long>>(){}.getType();
-            Map<String, Long> loaded = GSON.fromJson(txt, type);
-            if (loaded != null) {
-                nonceExpiries.clear();
-                nonceExpiries.putAll(loaded);
-                if (logger != null) logger.info("Loaded " + nonceExpiries.size() + " nonce sessions from: " + sessionsFile);
-            }
-        } catch (Exception e) {
-            if (logger != null) logger.warn("Failed to load sessions: " + e.getMessage());
+        } catch (IOException e) {
+            if (logger != null) logger.warn("Failed to load " + sessionsJournal + ": " + e.getMessage());
         }
+        if (logger != null) logger.info("Loaded " + nonceExpiries.size() + " nonce sessions from: " + sessionsFile);
     }
 
-    private synchronized void persistSessions() {
-        try {
-            String txt = GSON.toJson(nonceExpiries);
-            Files.writeString(sessionsFile, txt, StandardCharsets.UTF_8);
-            setOwnerOnlyPerms(sessionsFile);
-        } catch (IOException e) {
-            if (logger != null) logger.warn("Failed to persist sessions: " + e.getMessage());
+    private void appendNonce(String key, long expiry) {
+        synchronized (sessionsLock) {
+            try {
+                Files.writeString(sessionsJournal, expiry + " " + key + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                if (logger != null) logger.warn("Failed to save a nonce, replay protection would not survive a restart: " + e.getMessage());
+            }
         }
     }
 
     private void sweepExpiredNonces() {
         long now = Instant.now().getEpochSecond();
-        boolean removedAny = false;
-        Iterator<Map.Entry<String, Long>> it = nonceExpiries.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, Long> e = it.next();
-            if (e.getValue() < now) {
-                it.remove();
-                removedAny = true;
+        if (!nonceExpiries.values().removeIf(expiry -> expiry < now)) return;
+        synchronized (sessionsLock) {
+            try {
+                PrivateFiles.write(sessionsFile, GSON.toJson(nonceExpiries).getBytes(StandardCharsets.UTF_8));
+                Files.write(sessionsJournal, new byte[0], StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            } catch (IOException e) {
+                if (logger != null) logger.warn("Failed to persist sessions: " + e.getMessage());
             }
         }
-        if (removedAny) {
-            persistSessions();
-            if (logger != null && debugEnabled) {
-                logger.debug("Swept expired nonce sessions");
-            }
-        }
+        if (logger != null && debugEnabled) logger.debug("Swept expired nonce sessions");
     }
 
-    private long loadAllowedSkewSeconds(Path configDir) {
-        // Default to 300s if not configured
-        long def = 300L;
-        if (configDir == null) return def;
-        Path sec = configDir.resolve("security.yaml");
-        if (!Files.exists(sec)) return def;
-        try (java.io.InputStream in = Files.newInputStream(sec)) {
-            Yaml y = new Yaml();
-            Object loaded = y.load(in);
-            if (loaded instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> m = (Map<String, Object>) loaded;
-                Object s = m.get("skew-seconds");
-                if (s instanceof Number) return ((Number) s).longValue();
-                try {
-                    return Long.parseLong(String.valueOf(s));
-                } catch (Exception ignored) {}
-            }
-        } catch (Exception e) {
-            if (logger != null) logger.warn("Failed to read security.yaml: " + e.getMessage());
+    /**
+     * Changes the accepted clock difference. A wider window must not accept requests again whose
+     * nonces were already forgotten, so those stay too old.
+     */
+    public synchronized void setAllowedSkewSeconds(long seconds) {
+        if (seconds <= 0L || seconds == allowedSkewSeconds) return;
+        long wider = seconds - allowedSkewSeconds;
+        if (wider > 0L && !nonceExpiries.isEmpty()) {
+            notBefore = Math.max(notBefore, Instant.now().getEpochSecond() - allowedSkewSeconds);
+            nonceExpiries.replaceAll((key, expiry) -> expiry + wider);
         }
-        return def;
+        allowedSkewSeconds = seconds;
     }
 
     // pickups: temporary records storing plaintext secrets until consumed or expired
@@ -540,33 +450,16 @@ public final class TokenManager {
     // Nonce replay cache: maps tokenId:nonce -> expiryEpochSeconds
     private final ConcurrentHashMap<String, Long> nonceExpiries = new ConcurrentHashMap<>();
     private final Path sessionsFile;
-    // Allowed skew in seconds for timestamps
-    private final long defaultAllowedSkewSeconds;
+    private final Path sessionsJournal;
+    private final Object sessionsLock = new Object();
+    public static final long DEFAULT_SKEW_SECONDS = 300L;
+    private volatile long allowedSkewSeconds = DEFAULT_SKEW_SECONDS;
+    /** Requests signed before this are too old whatever the window is, see {@link #setAllowedSkewSeconds}. */
+    private volatile long notBefore = 0L;
 
     private void loadPickups() {
-        try {
-            if (!Files.exists(storageDir)) Files.createDirectories(storageDir);
-            if (!Files.exists(pickupsFile)) {
-                // create an empty pickups template
-                String tmpl = GSON.toJson(Collections.emptyMap());
-                Files.writeString(pickupsFile, tmpl, StandardCharsets.UTF_8);
-                ensureFilePermissions(pickupsFile, logger);
-                if (logger != null) logger.info("Created pickups template: " + pickupsFile);
-            }
-            ensureFilePermissions(pickupsFile, logger);
-            String txt = Files.readString(pickupsFile, StandardCharsets.UTF_8);
-            if (txt == null || txt.isBlank()) return;
-            Type type = new TypeToken<Map<String, PickupRecord>>(){}.getType();
-            Map<String, PickupRecord> loaded = GSON.fromJson(txt, type);
-            if (loaded != null) {
-                pickups.clear();
-                pickups.putAll(loaded);
-                sweepExpiredPickups();
-                if (logger != null) logger.info("Loaded " + pickups.size() + " pickup records from: " + pickupsFile);
-            }
-        } catch (Exception e) {
-            if (logger != null) logger.warn("Failed to load pickups: " + e.getMessage());
-        }
+        pickups.putAll(this.<PickupRecord>readMap(pickupsFile, new TypeToken<Map<String, PickupRecord>>(){}.getType()));
+        sweepExpiredPickups();
     }
 
     public void shutdown() {
@@ -593,21 +486,18 @@ public final class TokenManager {
 
     private synchronized void persistPickups() {
         try {
-            String txt = GSON.toJson(pickups);
-            Files.writeString(pickupsFile, txt, StandardCharsets.UTF_8);
-            setOwnerOnlyPerms(pickupsFile);
+            PrivateFiles.write(pickupsFile, GSON.toJson(pickups).getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             if (logger != null) logger.warn("Failed to persist pickups: " + e.getMessage());
         }
     }
 
+    /** @throws IllegalStateException the change is active, but would be lost with a restart */
     private synchronized void persistTokens() {
         try {
-            String txt = GSON.toJson(tokens);
-            Files.writeString(tokensFile, txt, StandardCharsets.UTF_8);
-            setOwnerOnlyPerms(tokensFile);
+            PrivateFiles.write(tokensFile, GSON.toJson(tokens).getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
-            if (logger != null) logger.warn("Failed to persist tokens: " + e.getMessage());
+            throw new IllegalStateException("the change is active now but was NOT saved, and a restart would undo it: cannot write " + tokensFile + " (" + e + ")", e);
         }
     }
 
@@ -628,64 +518,88 @@ public final class TokenManager {
     }
 
     /**
-     * Detailed HMAC verification.
-     *
-     * <p>Check order matters for security:
-     * <ol>
-     *   <li>timestamp window — checked <i>before</i> the token lookup so a stale request
-     *       is answered identically whether or not the token exists (no enumeration);</li>
-     *   <li>token lookup and signature — unknown token and wrong signature are
-     *       indistinguishable ({@code NO_TOKEN} / {@code BAD_SIGNATURE} are both reported
-     *       to clients as {@code invalid_credentials});</li>
-     *   <li>nonce replay — only authentic requests reach the replay cache, so forged
-     *       requests can neither burn a legitimate nonce nor cause disk writes;</li>
-     *   <li>revocation / expiry — only revealed to callers that hold the secret.</li>
-     * </ol>
+     * {@link #verifySignature} followed by {@link #commit}.
      */
     public VerifyResult verifyHmacDetailed(String tokenId, String timestampStr, String nonce, String signature, String method, String path, String canonicalBody, long allowedSkewSeconds) {
+        String signed = (method == null ? "" : method.trim().toUpperCase(java.util.Locale.ROOT)) + "\n" + normalizePath(path) + "\n" + timestampStr + "\n" + nonce
+                + "\n" + (canonicalBody == null ? "" : canonicalBody);
+        VerifyResult result = verifySignature(tokenId, timestampStr, nonce, signature, signed, allowedSkewSeconds);
+        return result == VerifyResult.OK ? commit(tokenId, timestampStr, nonce, allowedSkewSeconds) : result;
+    }
+
+    /** Longest accepted {@code X-Auth-Nonce} and {@code X-Auth-Id}: both are kept in memory. */
+    public static final int MAX_NONCE_LENGTH = 128;
+    public static final int MAX_ID_LENGTH = 128;
+
+    /**
+     * Whether the request is authentic; changes nothing. Check order matters for security:
+     * <ol>
+     *   <li>timestamp window, <i>before</i> the token lookup so a stale request is answered
+     *       identically whether or not the token exists (no enumeration);</li>
+     *   <li>token lookup and signature: unknown token and wrong signature are
+     *       indistinguishable ({@code NO_TOKEN} / {@code BAD_SIGNATURE} are both reported to
+     *       clients as {@code invalid_credentials}).</li>
+     * </ol>
+     *
+     * @param signed the string the client signed
+     */
+    public VerifyResult verifySignature(String tokenId, String timestampStr, String nonce, String signature, String signed, long allowedSkewSeconds) {
         try {
-            // 1) timestamp window
             long now = Instant.now().getEpochSecond();
-            if (timestampStr == null || timestampStr.isBlank()) return VerifyResult.BAD_TIMESTAMP;
             long ts;
             try {
-                ts = Long.parseLong(timestampStr.trim());
+                ts = Long.parseLong(timestampStr == null ? "" : timestampStr.trim());
             } catch (NumberFormatException e) {
                 return VerifyResult.BAD_TIMESTAMP;
             }
-            long skew = allowedSkewSeconds > 0 ? allowedSkewSeconds : this.defaultAllowedSkewSeconds;
-            if (Math.abs(now - ts) > skew) return VerifyResult.BAD_TIMESTAMP;
+            long skew = allowedSkewSeconds > 0 ? allowedSkewSeconds : this.allowedSkewSeconds;
+            if (ts < now - skew || ts > now + skew || ts < notBefore) return VerifyResult.BAD_TIMESTAMP;
 
-            // 2) token + signature
-            if (tokenId == null) return VerifyResult.NO_TOKEN;
+            if (tokenId == null || signature == null || nonce == null || nonce.isBlank() || nonce.length() > MAX_NONCE_LENGTH) return VerifyResult.NO_TOKEN;
             Token tk = tokens.get(tokenId);
-            if (tk == null || signature == null || nonce == null || nonce.isBlank()) return VerifyResult.NO_TOKEN;
-            String normalizedPath = normalizePath(path);
-            String msgCanonical = (method == null ? "" : method.trim().toUpperCase()) + "\n" + normalizedPath + "\n" + timestampStr + "\n" + nonce + "\n" + (canonicalBody == null ? "" : canonicalBody);
-            String exp = hmacHex(deriveTokenKey(tk.id, tk.salt), msgCanonical);
-            boolean match = constantTimeEqualsHex(exp, signature);
-            if (logger != null && debugEnabled) {
+            // An unknown token costs the same work as a known one.
+            byte[] key = tk == null ? deriveTokenKey("", "00") : deriveTokenKey(tk.id, tk.salt);
+            boolean match = constantTimeEqualsHex(hmacHex(key, signed), signature) && tk != null;
+            if (tk != null && logger != null && debugEnabled) {
                 // Non-secret diagnostics only, at a dedicated level distinct from DEBUG.
-                logger.debug("[HMAC] tokenId=" + tokenId + " salt=" + tk.salt);
-                logger.debug("[HMAC] original_path=" + path + " normalized_path=" + normalizedPath);
-                logger.debug("[HMAC] canonical_string=" + msgCanonical.replace("\n", "\\n"));
-                logger.debug("[HMAC] match=" + match);
+                String text = signed.length() > 512 ? signed.substring(0, 512) + "..." : signed;
+                logger.debug("[HMAC] tokenId=" + tokenId + " match=" + match + " signed_string=" + text.replace("\n", "\\n"));
             }
-            if (!match) return VerifyResult.BAD_SIGNATURE;
-
-            // 3) replay protection (authentic requests only)
-            Long prev = nonceExpiries.putIfAbsent(tokenId + ":" + nonce, ts + skew);
-            if (prev != null) return VerifyResult.NONCE_REPLAY;
-            persistSessions();
-
-            // 4) token state
-            if (tk.revoked) return VerifyResult.REVOKED;
-            if (tk.expiry > 0L && now > tk.expiry) return VerifyResult.EXPIRED;
-            return VerifyResult.OK;
+            return match ? VerifyResult.OK : tk == null ? VerifyResult.NO_TOKEN : VerifyResult.BAD_SIGNATURE;
         } catch (Exception e) {
             if (logger != null) logger.error("HMAC verification error: " + e.getMessage());
             return VerifyResult.INTERNAL_ERROR;
         }
+    }
+
+    /**
+     * Accepts an authentic request ({@link #verifySignature} returned OK) once: a token that is
+     * revoked or expired is refused, then the nonce is recorded. So only requests with a usable
+     * token are stored, and forged ones can't burn a nonce.
+     */
+    public VerifyResult commit(String tokenId, String timestampStr, String nonce, long allowedSkewSeconds) {
+        Token tk = tokens.get(tokenId);
+        if (tk == null) return VerifyResult.NO_TOKEN;
+        if (tk.revoked) return VerifyResult.REVOKED;
+        if (isExpired(tk)) return VerifyResult.EXPIRED;
+        long expiry = Long.parseLong(timestampStr.trim()) + (allowedSkewSeconds > 0 ? allowedSkewSeconds : this.allowedSkewSeconds);
+        String key = tokenId + ":" + nonce;
+        if (nonceExpiries.putIfAbsent(key, expiry) != null) return VerifyResult.NONCE_REPLAY;
+        appendNonce(key, expiry);
+        return VerifyResult.OK;
+    }
+
+    private static boolean isExpired(Token t) {
+        return t.expiry > 0L && Instant.now().getEpochSecond() > t.expiry;
+    }
+
+    /**
+     * True while the token is the same one with the same secret ({@code salt}), not revoked and
+     * not expired. For requests that outlive their authentication (streams).
+     */
+    public boolean isUsable(String tokenId, String salt) {
+        Token t = tokens.get(tokenId);
+        return t != null && !t.revoked && !isExpired(t) && java.util.Objects.equals(t.salt, salt);
     }
 
     public static String bytesToHex(byte[] data) {
@@ -710,8 +624,15 @@ public final class TokenManager {
         return createToken(id, permissions, 0L);
     }
 
-    public Token createToken(String id, List<String> permissions, long expirySeconds) {
+    /** 100 years; a larger number would overflow into one that means "never". */
+    public static final long MAX_EXPIRY_SECONDS = 100L * 366 * 86_400;
+
+    public synchronized Token createToken(String id, List<String> permissions, long expirySeconds) {
+        if (expirySeconds < 0L || expirySeconds > MAX_EXPIRY_SECONDS) throw new IllegalArgumentException("invalid expiry: " + expirySeconds);
         String effectiveId = id != null && !id.isBlank() ? id : java.util.UUID.randomUUID().toString().replaceAll("-", "");
+        if (effectiveId.length() > MAX_ID_LENGTH || !effectiveId.equals(effectiveId.trim()) || effectiveId.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
+            throw new IllegalArgumentException("a token id is at most " + MAX_ID_LENGTH + " printable ASCII characters");
+        }
         // enforce uniqueness: do not allow creating a token with an id that
         // already exists or that is pending pickup
         if (effectiveId != null && tokens.containsKey(effectiveId)) {
@@ -743,7 +664,12 @@ public final class TokenManager {
         }
 
         tokens.put(effectiveId, t);
-        persistTokens();
+        try {
+            persistTokens();
+        } catch (IllegalStateException e) {
+            tokens.remove(effectiveId);
+            throw new IllegalStateException("the token was not created: cannot write " + tokensFile, e);
+        }
         return t;
     }
 
@@ -754,8 +680,7 @@ public final class TokenManager {
     /**
      * Attach an external policy id (from policies.yaml) to a runtime token and persist.
      */
-    public void setTokenPolicyId(String tokenId, String policyId) {
-        // policy id is referenced externally only; it is not persisted in tokens.json
+    public synchronized void setTokenPolicyId(String tokenId, String policyId) {
         if (tokenId == null || tokenId.isBlank()) return;
         Token t = tokens.get(tokenId);
         if (t == null) return;
@@ -763,14 +688,14 @@ public final class TokenManager {
         persistTokens();
     }
 
-    public void persistTokenPolicyState(String tokenId, List<String> permissions) {
+    public synchronized void persistTokenPolicyState(String tokenId, List<String> permissions) {
         Token t = tokens.get(tokenId);
         if (t == null) return;
         t.permissions = permissions == null ? new java.util.ArrayList<>() : new java.util.ArrayList<>(permissions);
         persistTokens();
     }
 
-    public boolean revokeToken(String id) {
+    public synchronized boolean revokeToken(String id) {
         Token t = tokens.get(id);
         if (t == null) return false;
         t.revoked = true;
@@ -778,30 +703,20 @@ public final class TokenManager {
         return true;
     }
 
-    public boolean removeToken(String id) {
+    public synchronized boolean removeToken(String id) {
         Token t = tokens.remove(id);
         if (t == null) return false;
         persistTokens();
         return true;
     }
 
-    public Token rotateToken(String id) {
+    /** Gives an active token a new secret; its expiry stays. Null for an unknown, revoked or expired token. */
+    public synchronized Token rotateToken(String id) {
         Token t = tokens.get(id);
-        if (t == null) return null;
-        if (t.revoked) return null;
-        long now = Instant.now().getEpochSecond();
-        long remaining = 0L;
-        if (t.expiry > 0L) {
-            remaining = Math.max(0L, t.expiry - now);
-        }
+        if (t == null || t.revoked || isExpired(t)) return null;
         byte[] salt = new byte[16];
         new java.security.SecureRandom().nextBytes(salt);
         t.salt = bytesToHex(salt);
-        if (remaining > 0L) {
-            t.expiry = now + remaining;
-        } else if (t.expiry > 0L) {
-            t.expiry = 0L;
-        }
         persistTokens();
         return t;
     }
@@ -933,7 +848,8 @@ public final class TokenManager {
     public synchronized PickupRecord consumePickup(String pickupId, String passkey) {
         PickupRecord pr = pickups.get(pickupId);
         if (pr == null) return null;
-        if (passkey == null || passkey.isBlank() || !passkey.equals(pr.passkey)) {
+        if (passkey == null || passkey.isBlank() || pr.passkey == null
+                || !MessageDigest.isEqual(passkey.getBytes(StandardCharsets.UTF_8), pr.passkey.getBytes(StandardCharsets.UTF_8))) {
             return null;
         }
         long now = Instant.now().getEpochSecond();

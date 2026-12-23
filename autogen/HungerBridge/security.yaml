@@ -1,19 +1,34 @@
-# Default HKIM security settings.
+# HungerBridge security settings. "/hb reload" applies changes.
 #
 # skew-seconds:
-#   Maximum tolerated difference between the client's timestamp and the server's
-#   current time for HMAC-signed requests. Default is 300 seconds (5 minutes).
-#   This matches standard HMAC replay-protection practice.
+#   Maximum difference between a request's timestamp and the server's clock.
+#   Default 300 seconds (5 minutes).
+#
+# min-auth-version:
+#   1 accepts all clients. 2 only accepts requests whose signature also covers
+#   the query string (see ENDPOINTS.md). HungerBridgePy 2.x still signs with
+#   version 1.
 #
 # rate-limits:
-#   Token bucket settings keyed by remote IP, token ID, and pickup requests.
-#   Each bucket has a burst capacity and a refill rate in requests per second.
+#   Token buckets per client address, per token, and for /pickup in addition.
+#   burst is the capacity, rps the refill per second. 0 turns a limit off.
 #
 # ips:
-#   Restrict API access to a selected client set. The default is a localhost-only
-#   whitelist so the service is not exposed to the LAN or internet by accident.
+#   Which addresses may use the API (CIDR supported). The default is this
+#   machine only. mode: whitelist or blacklist.
+#
+# trusted-proxies:
+#   Addresses of reverse proxies in front of the API (CIDR supported). Requests
+#   from them are attributed to the client named in client-ip-header, for "ips",
+#   the rate limits and the audit log. REQUIRED behind a proxy on this machine:
+#   without it every client counts as 127.0.0.1 and passes the default whitelist.
+#   Example: trusted-proxies: [127.0.0.1, "::1"]
+# client-ip-header:
+#   The header the proxy writes, for example X-Forwarded-For or X-Real-IP. The
+#   proxy must set or append to it itself.
 
 skew-seconds: 300
+min-auth-version: 1
 
 rate-limits:
   per-ip:
@@ -31,3 +46,6 @@ ips:
   list:
     - 127.0.0.1
     - ::1
+
+trusted-proxies: []
+client-ip-header: X-Forwarded-For

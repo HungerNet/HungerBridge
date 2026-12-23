@@ -24,11 +24,13 @@ import java.io.IOException;
  *
  * <p>Validation (400): {@code level} matches {@link BridgeLogger#LEVEL_NAME};
  * {@code thread} and {@code logger} are 1–{@value #MAX_NAME} characters without control
- * characters; {@code message} has no control characters other than tab and newline.
+ * characters; {@code message} has at most {@value #MAX_MESSAGE} characters and
+ * no control characters other than tab and newline.
  */
 public final class LogHandler extends ApiHandler {
 
     static final int MAX_NAME = 64;
+    static final int MAX_MESSAGE = 32_768;
 
     public LogHandler(Config config, Logger logger) {
         super(config, logger, "/server/log", "POST", Permissions.SERVER_LOG);
@@ -46,13 +48,14 @@ public final class LogHandler extends ApiHandler {
         if (!BridgeLogger.LEVEL_NAME.matcher(level).matches()) {
             throw new HttpUtil.BadRequestException("Field 'level' must match " + BridgeLogger.LEVEL_NAME.pattern());
         }
-        for (int i = 0; i < message.length(); i++) {
-            char c = message.charAt(i);
-            if (Character.isISOControl(c) && c != '\n' && c != '\t') {
-                throw new HttpUtil.BadRequestException("Field 'message' contains control characters");
-            }
+        if (message.length() > MAX_MESSAGE) {
+            throw new HttpUtil.BadRequestException("Field 'message' must be at most " + MAX_MESSAGE + " characters");
         }
-        if (normalize) message = MessageNormalizer.normalize(message, config.getMinecraftVersion());
+        requireNoControlCharacters(message);
+        if (normalize) {
+            message = MessageNormalizer.normalize(message, config.getMinecraftVersion());
+            requireNoControlCharacters(message); // the text that is logged counts, not only what was sent
+        }
         try {
             BridgeLogger.level(level);
         } catch (IllegalArgumentException e) {
@@ -62,6 +65,15 @@ public final class LogHandler extends ApiHandler {
             logger.log(new LogEntry(level, thread == null ? Logger.NAME : thread, loggerName == null ? Logger.NAME : loggerName, message));
         }
         HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "message", message));
+    }
+
+    private static void requireNoControlCharacters(String message) throws HttpUtil.BadRequestException {
+        for (int i = 0; i < message.length(); i++) {
+            char c = message.charAt(i);
+            if (Character.isISOControl(c) && c != '\n' && c != '\t') {
+                throw new HttpUtil.BadRequestException("Field 'message' contains control characters");
+            }
+        }
     }
 
     private static String name(JsonObject body, String field) throws HttpUtil.BadRequestException {

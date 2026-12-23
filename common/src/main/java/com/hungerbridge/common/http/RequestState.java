@@ -22,6 +22,7 @@ public final class RequestState {
 
     private final HttpExchange exchange;
     boolean responded;
+    String remoteIp;
     JsonObject json;
     String tokenId;
     TokenManager.Token token;
@@ -42,6 +43,11 @@ public final class RequestState {
 
     public static void clear() {
         CURRENT.remove();
+    }
+
+    /** Set once per request by {@code BridgeServer}'s outermost filter. */
+    public void setRemoteIp(String ip) {
+        remoteIp = ip;
     }
 
     public JsonObject json() {

@@ -4,7 +4,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Logger;
-import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
@@ -12,8 +11,9 @@ import java.io.IOException;
 
 /**
  * Base class for authenticated JSON endpoints. Enforces, in order:
- * exact path → HTTP method → body size/JSON shape → rate limit + HMAC auth (once) →
- * permission node → {@link #handleAuthorized}. Any uncaught exception becomes a JSON
+ * per-address rate limit → exact path → HTTP method → credentials present → body size/JSON
+ * shape → HMAC auth with the per-token rate limit → permission node →
+ * {@link #handleAuthorized}. Any uncaught exception becomes a JSON
  * 500 instead of a dropped connection.
  */
 public abstract class ApiHandler implements HttpHandler {
@@ -42,14 +42,18 @@ public abstract class ApiHandler implements HttpHandler {
     @Override
     public final void handle(HttpExchange ex) throws IOException {
         try {
-            String requested = TokenManager.normalizePath(ex.getRequestURI().getPath());
-            if (!requested.equals(path)) {
-                HttpUtil.error(ex, 404, "not_found", "Unknown endpoint: " + requested, config);
+            if (!HttpUtil.allowAddress(ex, config)) return;
+            if (!HttpUtil.requestPath(ex).equals(path)) {
+                HttpUtil.unknownEndpoint(ex, config);
                 return;
             }
             if (!method.equalsIgnoreCase(ex.getRequestMethod())) {
                 ex.getResponseHeaders().set("Allow", method);
                 HttpUtil.error(ex, 405, "method_not_allowed", "Use " + method, config);
+                return;
+            }
+            if (!HttpUtil.hasCredentials(ex)) {
+                HttpUtil.writeAuthFailure(ex, HttpUtil.AuthResult.fail(401, "unauthorized", "missing_credentials"));
                 return;
             }
             JsonObject body = null;
@@ -61,7 +65,7 @@ public abstract class ApiHandler implements HttpHandler {
                     return;
                 }
             }
-            HttpUtil.AuthResult auth = HttpUtil.authenticate(ex, config, body);
+            HttpUtil.AuthResult auth = HttpUtil.authenticate(ex, config, path, body);
             if (!auth.ok) {
                 HttpUtil.writeAuthFailure(ex, auth);
                 return;

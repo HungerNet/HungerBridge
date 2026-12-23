@@ -64,7 +64,7 @@ public final class CommonCommandHandler {
         } else if (bridge.reloadConfig()) {
             out.add(BridgeMessage.success("Configuration reloaded from disk"));
         } else {
-            out.add(BridgeMessage.error("Reload failed; see the server log"));
+            out.add(BridgeMessage.error("Nothing was reloaded; the server log says which file is invalid"));
         }
     }
 
@@ -122,14 +122,20 @@ public final class CommonCommandHandler {
         if (args.length >= 5) {
             try {
                 expirySeconds = Long.parseLong(args[4]);
-                if (expirySeconds < 0) throw new NumberFormatException();
+                if (expirySeconds < 0 || expirySeconds > TokenManager.MAX_EXPIRY_SECONDS) throw new NumberFormatException();
             } catch (NumberFormatException e) {
                 out.set(0, BridgeMessage.header("Token not created"));
                 out.add(BridgeMessage.error("expirySeconds must be a whole number of seconds, got " + args[4]));
                 return;
             }
-        } else if (policies != null && policies.getPolicy(policyId).defaultExpiry > 0L) {
+        } else if (policies != null) {
             expirySeconds = policies.getPolicy(policyId).defaultExpiry;
+            if (expirySeconds == TokensConfig.TokenPolicy.INVALID_EXPIRY) {
+                out.set(0, BridgeMessage.header("Token not created"));
+                out.add(BridgeMessage.error("default-expiry of policy " + policyId + " in policies.yaml is not a number of seconds"));
+                out.add(BridgeMessage.info("Fix it, or give the expiry in seconds (0 = never) after the policy"));
+                return;
+            }
         }
         TokenManager.IssueResult issued = tm.issueTokenWithPickup(id, expirySeconds, null, PICKUP_TTL_SECONDS);
         if (issued == null) {

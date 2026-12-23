@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
  *   <li><b>Structured:</b> a JSON text component ({@code {"text":...}}, {@code [...]} or a
  *       JSON string) is flattened: {@code text}, {@code translate} (its {@code fallback} when
  *       present), {@code keybind}, {@code selector}, then {@code extra}.</li>
- *   <li>ANSI escapes and legacy {@code §} codes are removed.</li>
+ *   <li>ANSI escapes, legacy {@code §} codes and control characters other than tab and
+ *       newline are removed.</li>
  *   <li>Leading chat-channel decorations listed in {@link #RULES} are removed (repeatedly).
  *       Each rule names the Minecraft versions it applies to.</li>
  * </ol>
@@ -56,21 +57,41 @@ public final class MessageNormalizer {
 
     public static String normalize(String message, String minecraftVersion) {
         if (message == null) return "";
-        String text = flattenComponent(message.strip());
-        text = LineFormat.plain(text).strip();
+        String text = withoutControlCharacters(LineFormat.plain(flattenComponent(message.strip()))).strip();
+        List<Matcher> rules = new ArrayList<>();
+        for (Rule r : RULES) {
+            if (r.appliesTo(minecraftVersion)) rules.add(r.pattern().matcher(text));
+        }
+        // Moves a start position instead of cutting the text, which took quadratic time.
+        int start = 0;
         boolean changed = true;
-        while (changed && !text.isEmpty()) {
+        while (changed) {
             changed = false;
-            for (Rule r : RULES) {
-                if (!r.appliesTo(minecraftVersion)) continue;
-                Matcher m = r.pattern().matcher(text);
-                if (m.find() && m.end() < text.length()) {
-                    text = text.substring(m.end()).strip();
+            for (Matcher m : rules) {
+                if (m.region(start, text.length()).lookingAt() && m.end() < text.length()) {
+                    start = m.end();
+                    while (start < text.length() && Character.isWhitespace(text.charAt(start))) start++;
                     changed = true;
                 }
             }
         }
+        text = text.substring(start);
         return text.isEmpty() ? message : text;
+    }
+
+    /**
+     * JSON escapes can hide characters that are refused in a plain message, and removing an
+     * ANSI sequence can join the parts of another one: without ESC and the like neither matters.
+     */
+    private static String withoutControlCharacters(String text) {
+        StringBuilder sb = null;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean drop = Character.isISOControl(c) && c != '\n' && c != '\t';
+            if (drop && sb == null) sb = new StringBuilder(text.length()).append(text, 0, i);
+            if (!drop && sb != null) sb.append(c);
+        }
+        return sb == null ? text : sb.toString();
     }
 
     /** The plain text of a JSON text component, or {@code text} itself if it is not one. */

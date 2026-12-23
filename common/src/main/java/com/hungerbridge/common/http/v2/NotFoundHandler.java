@@ -2,7 +2,6 @@ package com.hungerbridge.common.http.v2;
 
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.http.HttpUtil;
-import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
@@ -19,10 +18,8 @@ public final class NotFoundHandler implements HttpHandler {
 
     @Override
     public void handle(HttpExchange ex) throws IOException {
-        // Drain any request body so keep-alive connections stay usable.
-        try (var in = ex.getRequestBody()) {
-            in.transferTo(java.io.OutputStream.nullOutputStream());
-        }
-        HttpUtil.error(ex, 404, "not_found", "Unknown endpoint: " + TokenManager.normalizePath(ex.getRequestURI().getPath()), config);
+        if (!HttpUtil.allowAddress(ex, config)) return;
+        // The body is not read: it can be endless. The JDK drains a small rest on close.
+        HttpUtil.unknownEndpoint(ex, config);
     }
 }

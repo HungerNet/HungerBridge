@@ -8,13 +8,13 @@ host, and some gaps matter once they do:
 
 | # | Gap | Risk if exposed | Fix | Effort |
 |---|---|---|---|---|
-| 1 | The query string isn't covered by the signature | A man-in-the-middle can alter parameters such as `?history=` (and future ones like `?player=`) without breaking the signature | Protocol v3 signs the canonical query; v1 stays accepted | M |
-| 2 | Plain HTTP | Command output, logs and pickup secrets travel in cleartext; a passive observer can read everything except token secrets | Documented reverse-proxy setup (now), optional built-in HTTPS (later), trusted-proxy handling for client IPs | S (doc) + M (built-in) |
+| 1 | The query string isn't covered by the signature | A man-in-the-middle can alter parameters such as `?history=` (and future ones like `?player=`) without breaking the signature | **Server side resolved in 5-alpha.7** (§1): signature version 2; HungerBridgePy does not use it yet | M |
+| 2 | Plain HTTP | Command output, logs and pickup secrets travel in cleartext; a passive observer can read everything except token secrets | **Resolved in 5-alpha.7**: README *Remote access* and trusted-proxy handling. Optional built-in HTTPS (later) | S (doc) + M (built-in) |
 | 3 | Tokens work from any allowed IP; rate limits are global | A leaked token works from anywhere the IP filter allows; one noisy integration starves others | Per-policy `allowed-ips` and per-policy rate limits | S–M |
 | 4 | `show_console=false` did nothing | Silent bot commands spammed the console | **Resolved in 5-alpha.1**: native feedback capture (§4) | — |
 
 **Decisions needed**
-- [ ] §1: the window for accepting v1 signatures after v2 ships. Recommendation: accept
+- [x] §1: the window for accepting v1 signatures after v2 ships. As recommended: accept
       both indefinitely, with a `security.yaml` switch `min-auth-version: 1|2` that
       defaults to 1.
 - [ ] §2: is built-in HTTPS wanted at all, or is "use a reverse proxy" the official

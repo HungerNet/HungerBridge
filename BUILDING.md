@@ -113,6 +113,10 @@ the unit and protocol jobs. `build/libs/target.json` holds the release metadata
 repositories, give both branches the same name: the pull request then uses that client branch.
 Merge the HungerBridgePy one first, because the release run on `main` uses its `main`.
 
+Actions are pinned to commits and the publish job installs hash-checked packages
+(`ci/requirements-publish.txt`). A new SnakeYAML version also needs its SHA-256 in `build.gradle`.
+The workflow *Update Gradle wrapper* updates the wrapper and its checksums.
+
 ## Runtime validation
 
 `ci/boot_test.py` is the acceptance test for a server, and runs locally too:

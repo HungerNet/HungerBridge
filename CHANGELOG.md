@@ -1,5 +1,56 @@
 # Changelog
 
+## 5-alpha.7: security hardening
+
+Fixes from a security audit of the whole code base. **Read "Changed" before updating.**
+
+### Security
+* **A policy that nobody configured**: when `policies.yaml` had no `moderator` policy, or was
+  invalid, a built-in one that includes `server.run` applied. Only policies in the file exist now.
+  An invalid file at startup means no permissions; on `/hb reload` it changes nothing.
+* **Tokens that never expired**: `/hb token rotate` made an expired token valid forever, and so did
+  a `default-expiry` that is not a number (`30d`). Expired tokens can't be rotated, and such a policy
+  needs an explicit expiry.
+* **Unauthenticated requests could stop the API or fill the disk.** Requests must arrive within
+  10 seconds, a busy server refuses connections instead of blocking, bodies are only read when
+  all credentials are there, unknown endpoints are rate limited, and the audit log summarizes
+  refused requests.
+* **Anyone could use up a token's rate limit** by sending its id. The limit now applies after the
+  signature check.
+* **Streams outlived their token.** They end when it is revoked, rotated or expires, loses the
+  permission, or its address is no longer allowed. A client that stops reading no longer keeps a
+  thread, and a token can have 16 streams.
+* **Large log messages could exhaust the server's memory** through the stream's buffer. It is limited
+  by size, and messages are cut at 32768 characters.
+* **Audit log**: entries could be forged with line breaks, a command that mentioned a word such as
+  `cookie` was redacted completely, and requests refused by the IP filter were missing. Streams are
+  logged when they open, ids that were only claimed are `claimed_id`, the files are private, and the
+  server log says when auditing fails.
+* **Paper, Purpur and Folia: a data pack could use `/hb`.** Scheduled, tick and load functions run as
+  the console there, so a function macro could create, rotate, revoke or remove tokens (the pickup link
+  itself was only printed on the console). `/hb` must now be typed on the console or sent through RCON.
+  Fabric and NeoForge were only affected with `function-permission-level=4`.
+* **Reverse proxies**: with `trusted-proxies`, the IP filter, rate limits and audit log use the
+  client's address. The log warns when a local proxy is used without it.
+* `/server/log` with `normalize` let escaped control characters through to the console, and took
+  seconds for a crafted message.
+* Signature version 2 covers the query string (`X-Auth-Version: 2`, `min-auth-version`).
+* A pickup's passkey can be sent as a header (`X-Pickup-Passkey`).
+* Secrets are written atomically and are never readable by others, not even briefly. A revocation that
+  can't be saved is reported, and a damaged `master.key` is refused.
+* Paths with percent escapes, such as `/ping%3Fx`, are no longer accepted as an endpoint.
+* The log warns when the API listens on a network address without encryption.
+* CI: only the publish job can write to the repository, actions and packages are pinned by hash, and
+  the Gradle and SnakeYAML downloads are verified.
+
+### Changed
+* Tokens of the policy `moderator` lose their permissions unless `policies.yaml` defines it.
+* `/hb reload` applies all files or none, and `skew-seconds` no longer needs a restart.
+* On Paper, other plugins can no longer run `/hb` through `Bukkit.dispatchCommand`.
+* `/server/run` accepts at most 32500 characters, `/server/log` 32768; token ids and nonces 128.
+* The JVM property `sun.net.httpserver.maxReqTime` is set to 10 unless it is already set. It applies to
+  every plugin that uses the JDK's HTTP server.
+
 ## 5-alpha.6
 
 ### Fixed

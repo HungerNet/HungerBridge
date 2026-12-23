@@ -1,11 +1,16 @@
 # Token policies. Create a token with: /hb token create <tokenId> <policyId> [expiry-seconds]
 #
+# Only the policies in this file exist: a token whose policy is missing has no
+# permissions. default-expiry is a number of seconds, 0 = never.
+#
 # Permission nodes checked by the API:
 #   server.ping  server.meta  server.run  server.stop  server.log  server.stream
 #   players.list
 #   world.tps  world.mspt  world.time  world.weather  world.chunks  world.entities
 #   system.uptime  system.cpu  system.memory  system.gc  system.threads  system.network
 # Wildcards: "world.*", "system.*", "server.*" and "*" (everything).
+# server.run runs any console command, so it includes server.stop and op:
+# give it only to clients that may do everything.
 # /auth/check is available to every valid token.
 #
 # Operators who want unrestricted access must add "*" explicitly, e.g.:

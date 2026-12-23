@@ -4,36 +4,58 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Per-client queue between {@link LogDistributor} (any thread) and the client's writer
  * thread. Offering never blocks; a full queue disconnects the client ({@link #overflowed()}),
  * which then resumes from its last event id instead of silently missing events.
  *
- * <p>Note: the JDK {@code HttpServer} offers no way to interrupt a writer blocked on a peer
- * that stopped reading; such a thread is released when the TCP connection fails. The
- * {@value LogDistributor#MAX_CLIENTS}-client cap bounds the impact.
+ * <p>A writer can block on a peer that stopped reading. The writer thread therefore brackets
+ * its life with {@link #attachWriter}/{@link #detachWriter} and each write with
+ * {@link #beginWrite}/{@link #endWrite}: closing the connection interrupts a write in
+ * progress (the JDK then closes the socket, see {@link java.nio.channels.InterruptibleChannel}),
+ * and a write that takes longer than {@value #MAX_WRITE_SECONDS} s closes the connection. The
+ * connection counts as a client until its writer is gone.
  */
 public final class StreamConnection implements AutoCloseable {
 
     public static final int QUEUE_SIZE = 1024;
+    /** Characters of all queued events together. */
+    static final long MAX_QUEUED_CHARS = 8L * 1024 * 1024;
+    static final long MAX_WRITE_SECONDS = 30;
 
     /** Queue item asking the writer to send an SSE comment. */
     static final Object KEEPALIVE = new Object();
     private static final Object CLOSED = new Object();
 
-    private final LogDistributor owner;
+    private final LogDistributor distributor;
+    private final String owner;
     private final BlockingQueue<Object> queue = new ArrayBlockingQueue<>(QUEUE_SIZE + 1);
+    private final AtomicLong queuedChars = new AtomicLong();
     private final AtomicBoolean active = new AtomicBoolean(true);
     private volatile boolean overflowed;
 
-    StreamConnection(LogDistributor owner) {
+    private final Object writerLock = new Object();
+    /** Guarded by {@link #writerLock}, which is never held while taking the distributor's lock. */
+    private Thread writer;
+    private volatile boolean writerAttached;
+    private boolean writing;
+    private long writeStarted;
+
+    StreamConnection(LogDistributor distributor, String owner) {
+        this.distributor = distributor;
         this.owner = owner;
+    }
+
+    String owner() {
+        return owner;
     }
 
     void offer(Object item) {
         if (!active.get()) return;
-        if (queue.size() >= QUEUE_SIZE || !queue.offer(item)) {
+        long chars = item instanceof LogEvent e ? e.weight() : 0L;
+        if (queue.size() >= QUEUE_SIZE || queuedChars.addAndGet(chars) > MAX_QUEUED_CHARS || !queue.offer(item)) {
             overflowed = true;
             close();
         }
@@ -45,6 +67,7 @@ public final class StreamConnection implements AutoCloseable {
      */
     public Object next(long timeout, TimeUnit unit) throws InterruptedException {
         Object item = queue.poll(timeout, unit);
+        if (item instanceof LogEvent e) queuedChars.addAndGet(-e.weight());
         return item == CLOSED ? null : item;
     }
 
@@ -61,10 +84,59 @@ public final class StreamConnection implements AutoCloseable {
         return overflowed;
     }
 
+    /** The calling thread writes this connection until {@link #detachWriter}. */
+    public void attachWriter() {
+        synchronized (writerLock) {
+            writer = Thread.currentThread();
+        }
+        writerAttached = true;
+    }
+
+    /** False when the connection was closed; nothing may be written then. */
+    public boolean beginWrite() {
+        synchronized (writerLock) {
+            if (!active.get()) return false;
+            writing = true;
+            writeStarted = System.nanoTime();
+            return true;
+        }
+    }
+
+    public void endWrite() {
+        synchronized (writerLock) {
+            writing = false;
+        }
+    }
+
+    public void detachWriter() {
+        synchronized (writerLock) {
+            writing = false;
+            writer = null;
+        }
+        Thread.interrupted(); // close() may have interrupted a write that was just finishing
+        writerAttached = false;
+        distributor.writerFinished(this);
+    }
+
+    boolean isWriterAttached() {
+        return writerAttached;
+    }
+
+    void closeIfStuck() {
+        boolean stuck;
+        synchronized (writerLock) {
+            stuck = writing && System.nanoTime() - writeStarted > TimeUnit.SECONDS.toNanos(MAX_WRITE_SECONDS);
+        }
+        if (stuck) close();
+    }
+
     @Override
     public void close() {
         if (!active.compareAndSet(true, false)) return;
-        owner.unregister(this);
+        distributor.unregister(this);
+        synchronized (writerLock) {
+            if (writing && writer != Thread.currentThread()) writer.interrupt();
+        }
         queue.clear();
         queue.offer(CLOSED); // wake the writer
     }

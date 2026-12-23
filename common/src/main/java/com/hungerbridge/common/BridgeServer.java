@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -48,9 +49,20 @@ public final class BridgeServer {
 
     /**
      * Worker threads. SSE streams hold a thread for their lifetime, so the pool must grow
-     * on demand (direct hand-off) instead of queueing behind a few core threads.
+     * on demand (direct hand-off) instead of queueing behind a few core threads. When all are
+     * busy, new requests are refused ({@code AbortPolicy}: the JDK closes the connection).
+     * Running them on the calling thread would block the only thread that accepts connections.
      */
-    private static final int MAX_WORKERS = 128;
+    private static final int MAX_WORKERS = 512;
+
+    /**
+     * Seconds a client has to send one request, headers and body. The JDK has no limit by
+     * default, so half-sent requests would hold every worker for good, also from addresses the
+     * IP filter refuses: it can only look at a request that has arrived. With the limit it takes
+     * a client that keeps {@link #MAX_WORKERS} of them open all the time; only a firewall (or
+     * the default bind address) keeps such a client out.
+     */
+    private static final String MAX_REQUEST_SECONDS = "10";
 
     private final Path configDir;
     private final Config config;
@@ -81,6 +93,7 @@ public final class BridgeServer {
         if (server != null) return;
 
         String bindAddress = config.getBindAddress() != null && !config.getBindAddress().isBlank() ? config.getBindAddress() : "127.0.0.1";
+        limitRequestTime();
         try {
             server = HttpServer.create(new InetSocketAddress(bindAddress, config.getPort()), 0);
         } catch (IOException | IllegalArgumentException e) {
@@ -95,9 +108,10 @@ public final class BridgeServer {
             Thread t = new Thread(r, "HungerBridge-Http-" + threadIds.incrementAndGet());
             t.setDaemon(true);
             return t;
-        }, new ThreadPoolExecutor.CallerRunsPolicy());
+        }, new ThreadPoolExecutor.AbortPolicy());
         server.setExecutor(pool);
         HttpUtil.resetRateLimits();
+        AuditLogger.start(logger);
 
         Map<String, HttpHandler> routes = new LinkedHashMap<>();
         List<ApiHandler> api = new ArrayList<>();
@@ -117,7 +131,7 @@ public final class BridgeServer {
 
         for (Map.Entry<String, HttpHandler> e : routes.entrySet()) {
             HttpContext context = server.createContext(e.getKey(), e.getValue());
-            context.getFilters().add(new RequestStateFilter());
+            context.getFilters().add(new RequestStateFilter(config, logger));
             context.getFilters().add(new ProtocolHeaderFilter());
             context.getFilters().add(new RemoteIpFilter(config));
             context.getFilters().add(new AuditFilter(config));
@@ -127,6 +141,24 @@ public final class BridgeServer {
         if (logger != null) {
             logger.info("HTTP API listening on " + bindAddress + ":" + getPort() + " (protocol v" + PROTOCOL_VERSION + ", " + (routes.size() - 1) + " endpoints)");
         }
+        warnAboutExposure(server.getAddress());
+    }
+
+    /**
+     * Read once per JVM, when the first {@code HttpServer} is created, and shared with other
+     * plugins that use it. A value the administrator set wins.
+     */
+    private static void limitRequestTime() {
+        if (System.getProperty("sun.net.httpserver.maxReqTime") == null) {
+            System.setProperty("sun.net.httpserver.maxReqTime", MAX_REQUEST_SECONDS);
+        }
+    }
+
+    private void warnAboutExposure(InetSocketAddress address) {
+        if (logger == null || address.getAddress() == null || address.getAddress().isLoopbackAddress()) return;
+        logger.warn("The API listens on " + address.getAddress().getHostAddress() + " without encryption: anyone on the network path can read"
+                + " command output, the console and the secret of a token while it is picked up. Set bind-address to 127.0.0.1 and put a"
+                + " reverse proxy with TLS, a VPN or an SSH tunnel in front of it, and let a firewall admit only the clients you know");
     }
 
     /** Actual bound port (differs from config when the configured port is 0). */
@@ -160,6 +192,15 @@ public final class BridgeServer {
 
     /** Binds per-request state to the worker thread (see {@link RequestState}). */
     private static final class RequestStateFilter extends Filter {
+        private final Config config;
+        private final Logger logger;
+        private final AtomicBoolean proxyWarning = new AtomicBoolean();
+
+        private RequestStateFilter(Config config, Logger logger) {
+            this.config = config;
+            this.logger = logger;
+        }
+
         @Override
         public String description() {
             return "hungerbridge-request-state";
@@ -167,12 +208,23 @@ public final class BridgeServer {
 
         @Override
         public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
-            RequestState.of(exchange);
+            RequestState.of(exchange).setRemoteIp(HttpUtil.resolveRemoteIp(exchange, config));
+            warnAboutProxy(exchange);
             try {
                 chain.doFilter(exchange);
             } finally {
                 RequestState.clear();
             }
+        }
+
+        /** Behind a proxy on this machine every client looks local, and the default IP filter admits them all. */
+        private void warnAboutProxy(HttpExchange exchange) {
+            if (logger == null || config == null || !config.getSecurity().trustedProxies().isEmpty()
+                    || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
+                    || !exchange.getRequestHeaders().containsKey("X-Forwarded-For") && !exchange.getRequestHeaders().containsKey("Forwarded")
+                    || !proxyWarning.compareAndSet(false, true)) return;
+            logger.warn("Requests arrive through a proxy on this machine, so the IP filter and the rate limits treat every client as 127.0.0.1."
+                    + " Set trusted-proxies in security.yaml");
         }
     }
 
@@ -204,6 +256,8 @@ public final class BridgeServer {
         @Override
         public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
             if (config == null || !config.isRemoteAllowed(HttpUtil.remoteIp(exchange))) {
+                AuditLogger.logRejected(config != null ? config.getConfigDir() : null, exchange.getRequestURI().getRawPath(), exchange.getRequestMethod(),
+                        HttpUtil.remoteIp(exchange), exchange.getRequestHeaders().getFirst("X-Auth-Id"), "ip_not_allowed");
                 HttpUtil.error(exchange, 403, "forbidden", "Remote IP not allowed by policy", config, "ip_not_allowed");
                 return;
             }
@@ -225,31 +279,37 @@ public final class BridgeServer {
 
         @Override
         public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
-            String path = exchange.getRequestURI() != null ? exchange.getRequestURI().getPath() : "unknown";
+            Path dir = config != null ? config.getConfigDir() : null;
+            String path = exchange.getRequestURI().getRawPath();
             String method = exchange.getRequestMethod();
             String remoteIp = HttpUtil.remoteIp(exchange);
-            String tokenId = exchange.getRequestHeaders().getFirst("X-Auth-Id");
+            String claimedId = exchange.getRequestHeaders().getFirst("X-Auth-Id");
             Map<String, String> params = new LinkedHashMap<>();
-            String query = exchange.getRequestURI() != null ? exchange.getRequestURI().getQuery() : null;
+            String query = exchange.getRequestURI().getRawQuery();
             if (query != null && !query.isBlank()) {
-                for (String pair : query.split("&")) {
+                for (String pair : query.split("&", 32)) {
                     String[] kv = pair.split("=", 2);
                     params.put(kv[0], kv.length > 1 ? kv[1] : "");
                 }
             }
+            String result = "exception";
             try {
                 chain.doFilter(exchange);
-                com.google.gson.JsonObject json = RequestState.of(exchange).json();
-                if (json != null) {
-                    for (var entry : json.entrySet()) {
-                        params.put(entry.getKey(), entry.getValue() == null ? "" : entry.getValue().toString());
+                result = exchange.getResponseCode() >= 400 ? "failure:" + exchange.getResponseCode() : "success";
+            } finally {
+                String tokenId = RequestState.of(exchange).tokenId();
+                if (tokenId == null && exchange.getResponseCode() == 429) {
+                    AuditLogger.logRejected(dir, path, method, remoteIp, claimedId, "rate_limited");
+                } else {
+                    com.google.gson.JsonObject json = RequestState.of(exchange).json();
+                    // What an unauthenticated client sends proves nothing, so its body isn't kept.
+                    if (json != null && tokenId != null) {
+                        for (var entry : json.entrySet()) {
+                            params.put(entry.getKey(), entry.getValue().isJsonPrimitive() ? entry.getValue().getAsString() : entry.getValue().toString());
+                        }
                     }
+                    AuditLogger.logRequest(dir, path, method, remoteIp, tokenId, claimedId, params, result);
                 }
-                String result = exchange.getResponseCode() >= 400 ? "failure:" + exchange.getResponseCode() : "success";
-                AuditLogger.logRequest(config != null ? config.getConfigDir() : null, path, method, remoteIp, tokenId, params, result);
-            } catch (Throwable t) {
-                AuditLogger.logRequest(config != null ? config.getConfigDir() : null, path, method, remoteIp, tokenId, params, "exception");
-                throw t;
             }
         }
     }

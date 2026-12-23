@@ -27,6 +27,9 @@ import java.util.List;
  */
 public final class RunHandler extends ApiHandler {
 
+    /** The longest command Minecraft itself takes (a command block's). */
+    static final int MAX_COMMAND = 32_500;
+
     private final CommandExecutor executor;
 
     public RunHandler(Config config, Logger logger, CommandExecutor executor) {
@@ -37,6 +40,9 @@ public final class RunHandler extends ApiHandler {
     @Override
     protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
         String command = requireString(body, "command");
+        if (command.length() > MAX_COMMAND) {
+            throw new HttpUtil.BadRequestException("Field 'command' must be at most " + MAX_COMMAND + " characters");
+        }
         boolean showConsole = optBoolean(body, "show_console", false);
         String tokenId = HttpUtil.authTokenId(ex);
         AuditLogger.logRun(config.getConfigDir(), "/server/run", ex.getRequestMethod(), HttpUtil.remoteIp(ex), tokenId, command, "executing");

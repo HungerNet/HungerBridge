@@ -10,10 +10,14 @@ import com.sun.net.httpserver.HttpHandler;
 import java.io.IOException;
 
 /**
- * GET /pickup/{id}?passkey={hex} — single-use retrieval of a newly created token secret.
+ * GET /pickup/{id} — single-use retrieval of a newly created token secret. The passkey is the
+ * header {@value #PASSKEY_HEADER} (which proxies don't write to their access logs) or the
+ * query parameter {@code passkey}.
  * Unauthenticated by design (the passkey is the credential); rate limited per IP.
  */
 public final class PickupHandler implements HttpHandler {
+
+    public static final String PASSKEY_HEADER = "X-Pickup-Passkey";
 
     private final Config config;
 
@@ -24,23 +28,23 @@ public final class PickupHandler implements HttpHandler {
     @Override
     public void handle(HttpExchange ex) throws IOException {
         try {
+            if (!HttpUtil.allowAddress(ex, config) || !HttpUtil.allowPickup(ex, config)) return;
             if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
                 ex.getResponseHeaders().set("Allow", "GET");
                 HttpUtil.error(ex, 405, "method_not_allowed", "Use GET", config);
                 return;
             }
-            if (!HttpUtil.rateLimit(ex, config)) return;
 
-            String[] parts = TokenManager.normalizePath(ex.getRequestURI().getPath()).split("/");
+            String[] parts = HttpUtil.requestPath(ex).split("/");
             // ["", "pickup", "<id>"]
             if (parts.length != 3 || parts[2].isBlank()) {
                 HttpUtil.error(ex, 404, "not_found", "Pickup id missing", config);
                 return;
             }
             String pickupId = parts[2];
-            String passkey = null;
+            String passkey = ex.getRequestHeaders().getFirst(PASSKEY_HEADER);
             String query = ex.getRequestURI().getRawQuery();
-            if (query != null) {
+            if (passkey == null && query != null) {
                 for (String part : query.split("&")) {
                     int eq = part.indexOf('=');
                     if (eq > 0 && "passkey".equalsIgnoreCase(part.substring(0, eq))) {

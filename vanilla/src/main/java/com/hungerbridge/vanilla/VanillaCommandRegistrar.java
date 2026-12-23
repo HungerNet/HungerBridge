@@ -83,11 +83,13 @@ final class VanillaCommandRegistrar {
      * The server console or RCON, with owner permissions. Not a player or other entity, not a
      * command block (which has no entity either, so {@code getEntity() == null} is not enough)
      * and not a function: tick/load and scheduled functions run as the server itself, but with
-     * the {@code function-permission-level} (2 by default), not owner permissions.
+     * the {@code function-permission-level} (2 by default), not owner permissions. In case that
+     * level is 4: functions always run silently, the console never does.
      */
     private boolean isServerConsole(CommandSourceStack stack) {
         CommandSource source = origin.apply(stack);
         return (source instanceof MinecraftServer || source instanceof RconConsoleSource)
+                && !stack.isSilent()
                 && stack.permissions().hasPermission(Permissions.COMMANDS_OWNER);
     }
 

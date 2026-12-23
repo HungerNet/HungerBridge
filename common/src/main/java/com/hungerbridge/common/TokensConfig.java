@@ -1,7 +1,10 @@
 package com.hungerbridge.common;
 
+import com.hungerbridge.common.security.Permissions;
+import com.hungerbridge.common.security.TokenManager;
 import org.yaml.snakeyaml.Yaml;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -9,12 +12,21 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
+/**
+ * The policies of {@code policies.yaml}. Only what the file says exists: there are no built-in
+ * policies, so a token whose policy is missing has no permissions.
+ */
 public final class TokensConfig {
     public final Map<String, TokenPolicy> policies = new LinkedHashMap<>();
 
     public static final class TokenPolicy {
-        public String id = "admin";
+        /** {@link #defaultExpiry} when {@code default-expiry} is not a number of seconds. */
+        public static final long INVALID_EXPIRY = -1L;
+
+        public String id;
+        /** Seconds, 0 = never, or {@link #INVALID_EXPIRY}: tokens then need an explicit expiry. */
         public long defaultExpiry = 0L;
         public final List<String> permissions = new ArrayList<>();
     }
@@ -25,94 +37,71 @@ public final class TokensConfig {
     }
 
     public boolean hasPolicy(String policyId) {
-        return policyId != null && !policyId.isBlank() && policies.containsKey(policyId);
+        return getPolicy(policyId) != null;
     }
 
-    @SuppressWarnings("unchecked")
-    public static TokensConfig load(Path configDir) {
-        return load(configDir, null);
+    /** No policies at all, so no permissions for any token that relies on one. */
+    public static TokensConfig empty() {
+        return new TokensConfig();
     }
 
-    @SuppressWarnings("unchecked")
-    public static TokensConfig load(Path configDir, com.hungerbridge.common.Logger logger) {
-        TokensConfig config = defaults();
-        Path policiesFile = configDir.resolve("policies.yaml");
-        if (!Files.exists(policiesFile)) {
-            return config;
-        }
-        try (InputStream in = Files.newInputStream(policiesFile)) {
-            Object loaded = new Yaml().load(in);
-            if (!(loaded instanceof Map)) {
-                if (logger != null) logger.warn("Invalid policies.yaml structure; expected mapping at root.");
-                return config;
-            }
-            Map<String, Object> root = (Map<String, Object>) loaded;
-            Object policiesObj = root.get("policies");
-            if (!(policiesObj instanceof List)) {
-                if (logger != null) logger.warn("Invalid policies.yaml: 'policies' is missing or not a list.");
-                return config;
-            }
-            for (Object item : (List<?>) policiesObj) {
-                if (!(item instanceof Map)) {
-                    continue;
-                }
-                Map<String, Object> raw = (Map<String, Object>) item;
-                Object idObj = raw.get("id");
-                String id = idObj == null ? null : String.valueOf(idObj);
-                if (id == null || id.isBlank()) {
-                    continue;
-                }
-                TokenPolicy policy = new TokenPolicy();
-                policy.id = id;
-                Object defaultExpiry = raw.get("default-expiry");
-                if (defaultExpiry instanceof Number) {
-                    policy.defaultExpiry = ((Number) defaultExpiry).longValue();
-                } else {
-                    try {
-                        policy.defaultExpiry = Long.parseLong(String.valueOf(defaultExpiry));
-                    } catch (Exception ignored) {
-                        policy.defaultExpiry = 0L;
-                    }
-                }
-                Object permissions = raw.get("permissions");
-                if (permissions instanceof List) {
-                    for (Object p : (List<?>) permissions) {
-                        if (p == null) continue;
-                        String node = String.valueOf(p).trim();
-                        policy.permissions.add(node);
-                        if (logger == null) continue;
-                        if (!com.hungerbridge.common.security.Permissions.isMeaningful(node)) {
-                            logger.warn("policies.yaml: policy '" + id + "' grants '" + node
-                                    + "', which no endpoint checks. Known nodes: " + new java.util.TreeSet<>(com.hungerbridge.common.security.Permissions.KNOWN));
-                        }
-                    }
-                }
-                config.policies.put(id, policy);
-            }
-            // Intentionally not logging here to avoid duplicate 'Loaded token policies' messages
-        } catch (Exception e) {
-            if (logger != null) {
-                logger.error("Failed to load policies.yaml: " + e.getClass().getSimpleName() + ": " + e.getMessage());
-            }
-            return defaults();
-        }
-        return config;
-    }
-
-    public static TokensConfig defaults() {
+    /**
+     * Reads {@code policies.yaml}; a missing file has no policies.
+     *
+     * @throws IOException the file can't be read or is invalid. Callers must not fall back to
+     *                     anything that grants more than the administrator configured
+     */
+    public static TokensConfig load(Path configDir, Logger logger) throws IOException {
         TokensConfig config = new TokensConfig();
-        TokenPolicy moderator = new TokenPolicy();
-        moderator.id = "moderator";
-        moderator.permissions.add("server.ping");
-        moderator.permissions.add("server.meta");
-        moderator.permissions.add("players.list");
-        moderator.permissions.add("server.log");
-        moderator.permissions.add("server.stream");
-        moderator.permissions.add("server.run");
-        moderator.permissions.add("world.*");
-        moderator.permissions.add("system.*");
-        config.policies.put("moderator", moderator);
+        Path file = configDir.resolve("policies.yaml");
+        if (!Files.exists(file)) return config;
+        Object loaded;
+        try (InputStream in = Files.newInputStream(file)) {
+            loaded = new Yaml().load(in);
+        } catch (RuntimeException e) {
+            throw new IOException("policies.yaml is not valid YAML: " + e.getMessage(), e);
+        }
+        if (!(loaded instanceof Map<?, ?> root)) throw new IOException("policies.yaml must be a YAML mapping");
+        if (!(root.get("policies") instanceof List<?> list)) throw new IOException("policies.yaml: 'policies' is missing or not a list");
+
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> raw) || raw.get("id") == null || String.valueOf(raw.get("id")).isBlank()) {
+                if (logger != null) logger.warn("policies.yaml: skipped an entry without an id");
+                continue;
+            }
+            TokenPolicy policy = new TokenPolicy();
+            policy.id = String.valueOf(raw.get("id"));
+            policy.defaultExpiry = expiry(raw.get("default-expiry"));
+            if (policy.defaultExpiry == TokenPolicy.INVALID_EXPIRY && logger != null) {
+                logger.error("policies.yaml: default-expiry of policy '" + policy.id + "' must be a whole number of seconds (0 = never), got '"
+                        + raw.get("default-expiry") + "'. Tokens for it need an explicit expiry until this is fixed");
+            }
+            if (raw.get("permissions") instanceof List<?> permissions) {
+                for (Object p : permissions) {
+                    if (p == null) continue;
+                    String node = String.valueOf(p).trim();
+                    policy.permissions.add(node);
+                    if (logger != null && !Permissions.isMeaningful(node)) {
+                        logger.warn("policies.yaml: policy '" + policy.id + "' grants '" + node
+                                + "', which no endpoint checks. Known nodes: " + new TreeSet<>(Permissions.KNOWN));
+                    }
+                }
+            } else if (raw.get("permissions") != null && logger != null) {
+                logger.warn("policies.yaml: 'permissions' of policy '" + policy.id + "' is not a list, so it grants nothing");
+            }
+            config.policies.put(policy.id, policy);
+        }
         return config;
+    }
+
+    private static long expiry(Object value) {
+        if (value == null) return 0L;
+        try {
+            long seconds = Long.parseLong(String.valueOf(value).trim());
+            return seconds < 0L || seconds > TokenManager.MAX_EXPIRY_SECONDS ? TokenPolicy.INVALID_EXPIRY : seconds;
+        } catch (NumberFormatException e) {
+            return TokenPolicy.INVALID_EXPIRY;
+        }
     }
 
     private TokensConfig() {}

@@ -17,6 +17,11 @@ import com.google.gson.JsonObject;
 public record LogEvent(long seq, long time, String level, String thread, String logger, String message,
                        String throwable, String line) {
 
+    /** Characters this event keeps in memory. */
+    long weight() {
+        return (long) message.length() + line.length() + (throwable == null ? 0 : throwable.length()) + 64;
+    }
+
     public JsonObject toJson() {
         JsonObject o = new JsonObject();
         o.addProperty("seq", seq);

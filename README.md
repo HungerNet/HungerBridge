@@ -103,23 +103,67 @@ the same without colours (Fabric's dedicated console prints plain text).
 
 ```yaml
 port: 1913
-bind-address: 127.0.0.1   # keep it local unless you put TLS in front of it
+bind-address: 127.0.0.1   # the API is not encrypted; see "Remote access"
 debug: false              # HMAC diagnostics in the log (level HBDEBUG); never in production
 players:
   max-list: 50            # cap on names returned by /players/list
 ```
 
 `security.yaml` — `skew-seconds` (timestamp window, default 300), `rate-limits` (`per-ip`,
-`per-token`, `pickup` token buckets) and `ips` (`whitelist`/`blacklist`, CIDR supported;
-default: localhost only).
+`per-token`, `pickup` token buckets), `ips` (`whitelist`/`blacklist`, CIDR supported;
+default: localhost only), `trusted-proxies` with `client-ip-header` (see *Remote access*) and
+`min-auth-version`.
 
 `policies.yaml` — named permission sets (see ENDPOINTS.md → *Permission nodes*). Nodes no
-endpoint checks are reported in the log at load time.
+endpoint checks are reported in the log at load time. Only policies in this file exist, and
+`default-expiry` must be a number of seconds. `server.run` is full control of the server.
 
-`/hb reload` re-reads all three files; `port` and `bind-address` changes need a restart
+`/hb reload` re-reads all three files, or changes nothing if one of them is invalid; `port` and `bind-address` changes need a restart
 (the log says so). Runtime files are created only when missing, edits are never
 overwritten. Secrets live in `storage/` (`master.key`, `tokens.json`, `pickups.json`,
-`sessions.json`, owner-only permissions where supported); audit logs in `logs/<date>.audit.log`.
+`sessions.json`, `sessions.journal`, owner-only permissions where supported); audit logs in
+`logs/<date>.audit.log` (every request; requests refused by the IP filter or the rate limit are
+summarized per address and minute).
+
+## Remote access
+
+The API speaks plain HTTP. Anyone on the network path can read command output, the console and
+a token's secret while it is picked up. Keep `bind-address: 127.0.0.1` and use a VPN, an SSH tunnel
+or a reverse proxy with TLS on the same machine, for example Caddy:
+
+```
+bridge.example.com {
+    reverse_proxy 127.0.0.1:1913 {
+        flush_interval -1
+    }
+}
+```
+
+or nginx (inside a `server` block with TLS):
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:1913;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+```
+
+**Behind a proxy, set `trusted-proxies` in `security.yaml`.** Otherwise every client counts as
+127.0.0.1 and passes the default IP filter:
+
+```yaml
+trusted-proxies: [127.0.0.1, "::1"]
+ips:
+  mode: whitelist
+  list: [127.0.0.1, "::1", 203.0.113.7]
+```
+
+If you do bind to another address, let a firewall admit only your clients. The IP filter needs a
+complete request to look at, so on its own it does not stop connections that never finish one.
 
 ## Console commands (console only)
 
@@ -133,7 +177,8 @@ overwritten. Secrets live in `storage/` (`master.key`, `tokens.json`, `pickups.j
 /hb token remove <id>
 ```
 
-`/hb` is short for `/hungerbridge`.
+`/hb` is short for `/hungerbridge`. "Console" means typed on the server console or sent through RCON:
+players, command blocks, data pack functions and other plugins can't use it.
 
 ## Building
 

@@ -1,6 +1,7 @@
 package com.hungerbridge.common.http.v2;
 
 import com.google.gson.JsonObject;
+import com.hungerbridge.common.AuditLogger;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
 import com.hungerbridge.common.Logger;
@@ -41,6 +42,7 @@ public final class StreamHandler extends ApiHandler {
 
     static final String RETRY = "retry: 2000\n\n";
     static final String KEEPALIVE = ": keepalive\n\n";
+    private static final int REPLAY_CHUNK = 64 * 1024;
 
     public StreamHandler(Config config, Logger logger) {
         super(config, logger, "/server/stream", "GET", Permissions.SERVER_STREAM);
@@ -51,13 +53,17 @@ public final class StreamHandler extends ApiHandler {
         LogDistributor.Resume resume = resume(ex.getRequestHeaders().getFirst("Last-Event-ID"), ex.getRequestURI().getRawQuery());
         LogDistributor.Subscription sub;
         try {
-            sub = LogDistributor.get().subscribe(resume);
+            sub = LogDistributor.get().subscribe(resume, HttpUtil.authTokenId(ex));
         } catch (LogDistributor.TooManyClientsException e) {
             HttpUtil.error(ex, 503, "too_many_clients", e.getMessage(), config);
             return;
         }
         StreamConnection connection = sub.connection();
+        connection.attachWriter();
         try {
+            // The regular audit entry follows when the stream ends, which can be days later.
+            AuditLogger.logRequest(config.getConfigDir(), path(), ex.getRequestMethod(), HttpUtil.remoteIp(ex), HttpUtil.authTokenId(ex), null, null, "stream_opened");
+            java.util.function.BooleanSupplier authorized = HttpUtil.stillAuthorized(ex, config, Permissions.SERVER_STREAM);
             ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=UTF-8");
             ex.getResponseHeaders().set("Cache-Control", "no-cache, no-transform");
             ex.getResponseHeaders().set("X-Accel-Buffering", "no");
@@ -65,12 +71,17 @@ public final class StreamHandler extends ApiHandler {
             ex.sendResponseHeaders(200, 0);
             OutputStream out = ex.getResponseBody();
 
-            StringBuilder head = new StringBuilder(RETRY);
-            for (LogEvent e : sub.replay()) head.append(frame(e));
+            StringBuilder chunk = new StringBuilder(RETRY);
+            for (LogEvent e : sub.replay()) {
+                chunk.append(frame(e));
+                if (chunk.length() < REPLAY_CHUNK) continue;
+                if (!write(connection, out, chunk.toString())) return;
+                chunk.setLength(0);
+            }
             JsonObject ready = Json.obj("epoch", LogDistributor.get().epoch(), "seq", sub.seq(),
                     "replayed", sub.replay().size(), "gap", sub.gap());
-            head.append("event: ready\ndata: ").append(Json.stringify(ready)).append("\n\n");
-            if (!write(out, head.toString())) return;
+            chunk.append("event: ready\ndata: ").append(Json.stringify(ready)).append("\n\n");
+            if (!write(connection, out, chunk.toString())) return;
 
             while (connection.isActive()) {
                 Object item;
@@ -80,12 +91,14 @@ public final class StreamHandler extends ApiHandler {
                     Thread.currentThread().interrupt();
                     break;
                 }
+                if (!authorized.getAsBoolean()) break; // revoked, rotated, expired or no longer permitted
                 if (item == null) continue;
-                String chunk = item instanceof LogEvent e ? frame(e) : StreamConnection.isKeepalive(item) ? KEEPALIVE : null;
-                if (chunk != null && !write(out, chunk)) break;
+                String text = item instanceof LogEvent e ? frame(e) : StreamConnection.isKeepalive(item) ? KEEPALIVE : null;
+                if (text != null && !write(connection, out, text)) break;
             }
         } finally {
             connection.close();
+            connection.detachWriter();
             ex.close();
         }
     }
@@ -94,13 +107,16 @@ public final class StreamHandler extends ApiHandler {
         return "id: " + LogDistributor.get().epoch() + "." + e.seq() + "\nevent: log\ndata: " + Json.stringify(e.toJson()) + "\n\n";
     }
 
-    private static boolean write(OutputStream out, String chunk) {
+    private static boolean write(StreamConnection connection, OutputStream out, String chunk) {
+        if (!connection.beginWrite()) return false;
         try {
             out.write(chunk.getBytes(StandardCharsets.UTF_8));
             out.flush();
             return true;
         } catch (IOException clientGone) {
             return false;
+        } finally {
+            connection.endWrite();
         }
     }
 

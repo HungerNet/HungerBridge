@@ -2,6 +2,9 @@
 #
 # port:
 #   TCP port that the HungerBridge HTTP server listens on. Default 1913.
+# bind-address:
+#   Address to listen on. The API is not encrypted: keep 127.0.0.1 and put a
+#   reverse proxy with TLS, a VPN or an SSH tunnel in front of it for remote use.
 # debug:
 #   Enable debug logging. Default false.
 #

@@ -5,6 +5,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
+import com.hungerbridge.common.SecurityConfig;
+import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Request/response helpers shared by all endpoints: body parsing, HMAC authentication,
@@ -84,13 +87,19 @@ public final class HttpUtil {
 
     private static final ConcurrentHashMap<String, TokenBucket> BUCKETS = new ConcurrentHashMap<>();
     private static final long BUCKET_IDLE_NANOS = 10L * 60L * 1_000_000_000L;
-    private static final int BUCKET_SWEEP_THRESHOLD = 10_000;
+    private static final long BUCKET_SWEEP_NANOS = 60L * 1_000_000_000L;
+    private static final AtomicLong LAST_SWEEP = new AtomicLong(System.nanoTime());
 
-    /** Seconds the caller must wait, or 0 if allowed. Consumes one token if allowed. */
+    /**
+     * Seconds the caller must wait, or 0 if allowed. Consumes one token if allowed. {@code id}
+     * must be short and hard to vary (an address, an <i>authenticated</i> token): every id
+     * takes memory until it has been idle for a while.
+     */
     private static long consume(String kind, String id, TokenManager.BucketConfig cfg) {
         if (cfg == null || cfg.burst <= 0 || cfg.rps <= 0 || id == null) return 0L;
-        if (BUCKETS.size() > BUCKET_SWEEP_THRESHOLD) {
-            long now = System.nanoTime();
+        long now = System.nanoTime();
+        long last = LAST_SWEEP.get();
+        if (now - last > BUCKET_SWEEP_NANOS && LAST_SWEEP.compareAndSet(last, now)) {
             BUCKETS.values().removeIf(b -> now - b.lastUsedNanos > BUCKET_IDLE_NANOS);
         }
         // settings are part of the key so a config reload takes effect immediately
@@ -103,39 +112,76 @@ public final class HttpUtil {
         BUCKETS.clear();
     }
 
+    /** The client's address: the connection's peer, or who a trusted proxy says it is. */
     public static String remoteIp(HttpExchange ex) {
+        String resolved = RequestState.of(ex).remoteIp;
+        return resolved != null ? resolved : peerIp(ex);
+    }
+
+    static String peerIp(HttpExchange ex) {
         return ex.getRemoteAddress() != null && ex.getRemoteAddress().getAddress() != null
                 ? ex.getRemoteAddress().getAddress().getHostAddress()
                 : "unknown";
     }
 
     /**
-     * Applies the per-IP, per-token and (for {@code /pickup}) pickup buckets exactly once
-     * per request. Returns 0 if allowed, otherwise the Retry-After seconds.
+     * Resolves the client's address. Only a peer listed in {@code trusted-proxies} can name
+     * another one: the right-most address in {@code client-ip-header} that is not a trusted
+     * proxy itself (everything left of it is what the client claimed). A header that is not a
+     * list of addresses gives {@code "unknown"}, which no IP filter lets through.
      */
-    public static long checkRateLimit(HttpExchange ex, Config config) {
-        if (config == null || ex == null) return 0L;
-        TokenManager.RateLimitSettings s = config.getRateLimitSettings();
-        if (s == null) return 0L;
-        String ip = remoteIp(ex);
-        long wait = consume("ip", ip, s.perIp);
-        String tokenId = ex.getRequestHeaders().getFirst("X-Auth-Id");
-        if (wait == 0L && tokenId != null && !tokenId.isBlank()) {
-            wait = consume("token", tokenId, s.perToken);
+    public static String resolveRemoteIp(HttpExchange ex, Config config) {
+        String peer = peerIp(ex);
+        SecurityConfig security = config == null ? null : config.getSecurity();
+        if (security == null || !IpMatcher.matchesAny(security.trustedProxies(), peer)) return peer;
+        List<String> values = ex.getRequestHeaders().get(security.clientIpHeader());
+        if (values == null || values.isEmpty()) return peer;
+        String[] hops = String.join(",", values).split(",");
+        String client = peer;
+        for (int i = hops.length - 1; i >= 0; i--) {
+            client = withoutPort(hops[i].trim());
+            if (!IpMatcher.isAddress(client)) return "unknown";
+            if (!IpMatcher.matchesAny(security.trustedProxies(), client)) return client;
         }
-        String path = ex.getRequestURI() != null ? ex.getRequestURI().getPath() : "";
-        if (wait == 0L && path != null && path.startsWith("/pickup")) {
-            wait = consume("pickup", ip, s.pickup);
+        return client;
+    }
+
+    private static String withoutPort(String address) {
+        if (address.startsWith("[")) {
+            int end = address.indexOf(']');
+            return end > 0 ? address.substring(1, end) : address;
         }
-        return wait;
+        int colon = address.indexOf(':');
+        return colon > 0 && colon == address.lastIndexOf(':') && address.indexOf('.') > 0 ? address.substring(0, colon) : address;
+    }
+
+    /** One bucket per IPv4 address and per IPv6 /64, which is what one client controls. */
+    static String rateLimitKey(String ip) {
+        if (!IpMatcher.isAddress(ip)) return "unknown";
+        try {
+            byte[] address = java.net.InetAddress.getByName(ip).getAddress();
+            return address.length == 16 ? java.util.HexFormat.of().formatHex(address, 0, 8) : ip;
+        } catch (java.net.UnknownHostException e) {
+            return "unknown";
+        }
     }
 
     /**
-     * Rate-limit check that writes the 429 response itself. Returns {@code true} if the
-     * request may proceed.
+     * The per-address limit, consumed exactly once per request and before its body is read.
+     * Writes the 429 response itself; returns {@code true} if the request may proceed.
      */
-    public static boolean rateLimit(HttpExchange ex, Config config) throws IOException {
-        long wait = checkRateLimit(ex, config);
+    public static boolean allowAddress(HttpExchange ex, Config config) throws IOException {
+        TokenManager.RateLimitSettings s = config == null ? null : config.getRateLimitSettings();
+        return s == null || allow(ex, consume("ip", rateLimitKey(remoteIp(ex)), s.perIp));
+    }
+
+    /** The additional limit of {@code /pickup}; like {@link #allowAddress}. */
+    public static boolean allowPickup(HttpExchange ex, Config config) throws IOException {
+        TokenManager.RateLimitSettings s = config == null ? null : config.getRateLimitSettings();
+        return s == null || allow(ex, consume("pickup", rateLimitKey(remoteIp(ex)), s.pickup));
+    }
+
+    private static boolean allow(HttpExchange ex, long wait) throws IOException {
         if (wait == 0L) return true;
         writeRateLimited(ex, wait);
         return false;
@@ -168,35 +214,57 @@ public final class HttpUtil {
         }
     }
 
+    /** Whether every authentication header is there. Checked before the body is read. */
+    public static boolean hasCredentials(HttpExchange ex) {
+        for (String name : List.of("X-Auth-Id", "X-Auth-Timestamp", "X-Auth-Nonce", "X-Auth-Signature")) {
+            if (isBlank(ex.getRequestHeaders().getFirst(name))) return false;
+        }
+        return true;
+    }
+
     /**
-     * Rate-limits (once) and verifies the HMAC signature of the request. {@code body} is the
-     * already parsed JSON body (null for GET). Does not write a response; see
+     * Verifies the request's signature. {@code path} is the endpoint's path and {@code body}
+     * the already parsed JSON body (null for GET). Does not write a response; see
      * {@link #writeAuthFailure}.
      *
-     * <p>Rate limiting happens <i>before</i> signature verification, so a throttled
-     * request never consumes its nonce and can be retried unchanged.
+     * <p>The per-token limit applies <i>after</i> the signature check, so that nobody can use up
+     * a token's requests by naming it, and <i>before</i> the nonce is stored, so that a
+     * throttled request can be retried unchanged.
      */
-    public static AuthResult authenticate(HttpExchange ex, Config config, JsonObject body) {
-        long wait = checkRateLimit(ex, config);
-        if (wait > 0L) {
-            AuthResult r = AuthResult.fail(429, "rate_limited", null);
-            r.retryAfterSeconds = wait;
-            return r;
-        }
+    public static AuthResult authenticate(HttpExchange ex, Config config, String path, JsonObject body) {
         TokenManager tm = config == null ? null : config.getTokenManager();
         if (tm == null) return AuthResult.fail(503, "unavailable", "token_manager_unavailable");
+        if (!hasCredentials(ex)) return AuthResult.fail(401, "unauthorized", "missing_credentials");
 
         String tokenId = ex.getRequestHeaders().getFirst("X-Auth-Id");
         String timestamp = ex.getRequestHeaders().getFirst("X-Auth-Timestamp");
         String nonce = ex.getRequestHeaders().getFirst("X-Auth-Nonce");
         String signature = ex.getRequestHeaders().getFirst("X-Auth-Signature");
-        if (isBlank(tokenId) || isBlank(timestamp) || isBlank(nonce) || isBlank(signature)) {
-            return AuthResult.fail(401, "unauthorized", "missing_credentials");
-        }
+        String version = ex.getRequestHeaders().getFirst("X-Auth-Version");
+        boolean signsQuery = version != null && "2".equals(version.trim());
+        if (version != null && !signsQuery && !"1".equals(version.trim())) return AuthResult.fail(401, "unauthorized", "auth_version_unsupported");
+        if (!signsQuery && config.getSecurity().minAuthVersion() > 1) return AuthResult.fail(401, "unauthorized", "auth_version_too_old");
 
-        String canonicalBody = body == null ? "" : TokenManager.canonicalizeJson(body);
-        TokenManager.VerifyResult vr = tm.verifyHmacDetailed(tokenId, timestamp, nonce, signature,
-                ex.getRequestMethod(), ex.getRequestURI().getPath(), canonicalBody, 0L);
+        String query = "";
+        if (signsQuery) {
+            try {
+                query = TokenManager.canonicalQuery(ex.getRequestURI().getRawQuery()) + "\n";
+            } catch (IllegalArgumentException e) {
+                return AuthResult.fail(401, "unauthorized", "invalid_credentials");
+            }
+        }
+        String signed = ex.getRequestMethod().toUpperCase(java.util.Locale.ROOT) + "\n" + path + "\n" + query + timestamp + "\n" + nonce + "\n"
+                + (body == null ? "" : TokenManager.canonicalizeJson(body));
+        TokenManager.VerifyResult vr = tm.verifySignature(tokenId, timestamp, nonce, signature, signed, 0L);
+        if (vr == TokenManager.VerifyResult.OK) {
+            long wait = consume("token", tokenId, config.getRateLimitSettings().perToken);
+            if (wait > 0L) {
+                AuthResult r = AuthResult.fail(429, "rate_limited", null);
+                r.retryAfterSeconds = wait;
+                return r;
+            }
+            vr = tm.commit(tokenId, timestamp, nonce, 0L);
+        }
         switch (vr) {
             case OK:
                 break;
@@ -273,6 +341,20 @@ public final class HttpUtil {
         return TokenManager.permissionMatches(action, mergedPermissions(token, config));
     }
 
+    /**
+     * A check to repeat while a request goes on for longer than its authentication should
+     * count (streams): the token still has the same secret, is neither revoked nor expired, has
+     * {@code permission}, and the client's address is still allowed.
+     */
+    public static java.util.function.BooleanSupplier stillAuthorized(HttpExchange ex, Config config, String permission) {
+        TokenManager.Token token = authToken(ex);
+        String salt = token.salt;
+        String ip = remoteIp(ex);
+        return () -> config.getTokenManager().isUsable(token.id, salt)
+                && TokenManager.permissionMatches(permission, mergedPermissions(token, config))
+                && config.isRemoteAllowed(ip);
+    }
+
     // ------------------------------------------------------------------------------------
     // Request / response bodies
     // ------------------------------------------------------------------------------------
@@ -311,6 +393,23 @@ public final class HttpUtil {
         JsonObject obj = parsed.getAsJsonObject();
         RequestState.of(ex).json = obj;
         return obj;
+    }
+
+    /**
+     * The request's path without trailing slashes, exactly as sent. Escapes are not decoded: no
+     * endpoint needs one, and a proxy in front of the bridge may filter by the path it sees.
+     */
+    public static String requestPath(HttpExchange ex) {
+        String path = ex.getRequestURI().getRawPath();
+        if (path == null || path.isEmpty()) return "/";
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') end--;
+        return path.substring(0, end);
+    }
+
+    public static void unknownEndpoint(HttpExchange ex, Config config) throws IOException {
+        String path = requestPath(ex);
+        error(ex, 404, "not_found", "Unknown endpoint: " + (path.length() > 200 ? path.substring(0, 200) + "..." : path), config);
     }
 
     public static boolean hasResponded(HttpExchange ex) {

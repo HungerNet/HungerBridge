@@ -81,7 +81,7 @@ public final class PolicySemanticsTest {
                     rps: 2
                 """);
 
-        TokenManager.RateLimitSettings cfg = TokenManager.loadRateLimitSettings(dir);
+        TokenManager.RateLimitSettings cfg = Config.load(dir, null).getRateLimitSettings();
         assertEquals(20, cfg.perIp.burst);
         assertEquals(10, cfg.perIp.rps);
         assertEquals(10, cfg.perToken.burst);

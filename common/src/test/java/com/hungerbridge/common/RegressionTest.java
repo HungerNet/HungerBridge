@@ -34,15 +34,6 @@ public final class RegressionTest {
     }
 
     @Test
-    public void builtInDefaultPolicyOnlyGrantsRealNodes() {
-        for (TokensConfig.TokenPolicy p : TokensConfig.defaults().policies.values()) {
-            for (String node : p.permissions) {
-                assertTrue(Permissions.isMeaningful(node), p.id + " grants dead node " + node);
-            }
-        }
-    }
-
-    @Test
     public void shippedPolicyTemplateOnlyGrantsRealNodes() throws Exception {
         Path dir = Files.createTempDirectory("hb-template");
         List<String> warnings = new ArrayList<>();

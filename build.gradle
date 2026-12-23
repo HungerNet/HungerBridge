@@ -12,6 +12,8 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.yaml.snakeyaml.Yaml
 
+import java.security.MessageDigest
+
 plugins {
     id 'base'
     id 'com.gradleup.shadow' version '9.6.1' apply false
@@ -107,6 +109,14 @@ if (findProject(':paper') != null) {
         configurations = [project.configurations.universalClasses]
         relocate 'org.yaml.snakeyaml', 'com.hungerbridge.libs.snakeyaml'
         exclude 'META-INF/versions/**', 'module-info.class'
+
+        // The only third-party code in the jar must be the published file. Update with the version.
+        def snakeYaml = project.configurations.universalClasses.filter { it.name.startsWith('snakeyaml-') }
+        def expected = [('snakeyaml-2.3.jar'): '63a76fe66b652360bd4c2c107e6f0258daa7d4bb492008ba8c26fcd230ff9146']
+        doFirst {
+            def actual = snakeYaml.files.collectEntries { [it.name, MessageDigest.getInstance('SHA-256').digest(it.bytes).encodeHex().toString()] }
+            if (actual != expected) throw new GradleException("Unexpected SnakeYAML: $actual instead of $expected")
+        }
     }
 
     // NeoForge finds nested jars through META-INF/jarjar/metadata.json (not by directory listing).
