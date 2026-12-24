@@ -5,7 +5,6 @@ import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
-import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -75,7 +74,7 @@ public final class TokensConfig {
         if (!Files.exists(file)) return config;
         Object loaded;
         try (InputStream in = Files.newInputStream(file)) {
-            loaded = new Yaml().load(in);
+            loaded = Config.yaml().load(in);
         } catch (RuntimeException e) {
             throw new IOException("policies.yaml is not valid YAML: " + e.getMessage(), e);
         }
@@ -121,7 +120,9 @@ public final class TokensConfig {
             } catch (IllegalArgumentException e) {
                 throw new IOException("policies.yaml: policy '" + policy.id + "': " + e.getMessage(), e);
             }
-            config.policies.put(policy.id, policy);
+            if (config.policies.put(policy.id, policy) != null) {
+                throw new IOException("policies.yaml: there is more than one policy '" + policy.id + "', and only one of them could count");
+            }
         }
         return config;
     }

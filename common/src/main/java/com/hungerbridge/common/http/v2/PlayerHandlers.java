@@ -10,6 +10,7 @@ import com.hungerbridge.common.ServerTimeoutException;
 import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.http.RequestState;
 import com.hungerbridge.common.players.PlayerException;
 import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerInfo;
@@ -89,9 +90,17 @@ public final class PlayerHandlers {
             return text;
         }
 
-        /** Tells the event stream, and starts the response. */
+        /** The audit log has to say who it was: the request may name someone else as well, or an old name. */
+        static void audit(HttpExchange ex, PlayerId player) {
+            if (player.name() != null) RequestState.of(ex).note("player", player.name());
+            RequestState.of(ex).note("uuid", player.uuid().toString());
+        }
+
+        /** Tells the event stream and the audit log, and starts the response. */
         JsonObject changed(HttpExchange ex, String action, PlayerId player, boolean changed) {
             GameEvents.get().playerAction(HttpUtil.authTokenId(ex), action, player, changed);
+            if (player != null) audit(ex, player);
+            RequestState.of(ex).note("changed", Boolean.toString(changed));
             JsonObject resp = Json.obj("ok", true, "changed", changed);
             if (player != null) resp.add("player", player.toJson());
             return resp;
@@ -107,6 +116,7 @@ public final class PlayerHandlers {
         @Override
         void handle(HttpExchange ex, JsonObject body) throws IOException, PlayerException, ServerTimeoutException {
             PlayerInfo info = players.info(query(queryParameter(ex, "player"), null));
+            audit(ex, info.id());
             JsonObject resp = Json.obj("ok", true);
             info.id().toJson().entrySet().forEach(e -> resp.add(e.getKey(), e.getValue()));
             PlayerInfo.Live live = info.live();

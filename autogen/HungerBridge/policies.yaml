@@ -13,17 +13,18 @@
 # server.run runs any console command, so it includes server.stop and op:
 # give it only to clients that may do everything. "server.*" does not include
 # server.run and server.stop, and "players.*" not kick, ban, whitelist and message;
-# they must be listed by name.
-# /auth/check is available to every valid token.
+# they must be listed by name. "players.*" does include players.info, which tells where
+# a player is, and "events.*" the chat. /auth/check is available to every valid token.
 #
 # A policy can also limit its tokens (all optional):
 #   allowed-ips: [203.0.113.7, 10.0.1.0/24]   where they may connect from, in addition
 #                                             to "ips" in security.yaml
-#   rate-limit: {burst: 30, rps: 10}          instead of "per-token" in security.yaml
+#   rate-limit: {burst: 30, rps: 10}          instead of "per-token" in security.yaml;
+#                                             "per-ip" still applies as well
 #   allowed-commands: [list, say, whitelist]  what server.run may run, with any arguments
 # execute, function, return, schedule and debug can't be allowed because they run other
 # commands. setblock, fill, clone, data, summon, give, loot, item and place can create command
-# blocks: allow them, or op, only for clients that may do everything.
+# blocks: allow them, or op, datapack or test, only for clients that may do everything.
 #
 # Operators who want unrestricted access must add "*" explicitly, e.g.:
 #   - id: admin

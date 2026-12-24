@@ -79,7 +79,7 @@ public interface PlatformScheduler {
         try {
             run.accept(task);
         } catch (RuntimeException e) { // plugin disabled / server shutting down
-            task.fail(e);
+            task.refuse();
         }
         return task;
     }

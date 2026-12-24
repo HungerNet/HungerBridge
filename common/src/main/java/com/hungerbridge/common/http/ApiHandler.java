@@ -4,19 +4,16 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Logger;
-import com.hungerbridge.common.security.RequestSigning;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
  * Base class for authenticated JSON endpoints. Enforces, in order:
- * per-address rate limit → exact path → HTTP method → credentials present → body size/JSON
- * shape → HMAC auth with the per-token rate limit → permission node →
+ * per-address rate limit → exact path → HTTP method → credentials present → size of the query →
+ * body size/JSON shape → {@link HttpUtil#authenticate} → permission node →
  * {@link #handleAuthorized}. Any uncaught exception becomes a JSON
  * 500 instead of a dropped connection.
  */
@@ -81,6 +78,7 @@ public abstract class ApiHandler implements HttpHandler {
                 HttpUtil.writeAuthFailure(ex, HttpUtil.AuthResult.fail(401, "unauthorized", "missing_credentials"));
                 return;
             }
+            HttpUtil.requireShortQuery(ex);
             JsonObject body = null;
             if (!"GET".equals(method)) {
                 try {
@@ -102,6 +100,8 @@ public abstract class ApiHandler implements HttpHandler {
             handleAuthorized(ex, body == null ? new JsonObject() : body);
         } catch (HttpUtil.BadRequestException e) {
             HttpUtil.error(ex, 400, "bad_request", e.getMessage(), config);
+        } catch (HttpUtil.ClientGoneException e) {
+            ex.close();
         } catch (Exception e) {
             if (logger != null) logger.error("Unhandled error in " + path + ": " + e);
             if (!HttpUtil.hasResponded(ex)) {
@@ -147,16 +147,9 @@ public abstract class ApiHandler implements HttpHandler {
         throw new HttpUtil.BadRequestException("Field '" + field + "' must be a whole number");
     }
 
-    /** The value of a query parameter; {@code null} if it is missing. Repeated ones: the last in canonical order. */
+    /** The value of a query parameter; {@code null} if it is missing. */
     protected static String queryParameter(HttpExchange ex, String name) {
-        // The canonical query is the form the signature covers: the raw one can be rewritten
-        // without breaking the signature (%68istory=5, or the order of repeated keys).
-        String value = null;
-        for (String param : RequestSigning.canonicalQuery(ex.getRequestURI().getRawQuery()).split("&")) {
-            int eq = param.indexOf('=');
-            if (eq > 0 && param.substring(0, eq).equals(name)) value = URLDecoder.decode(param.substring(eq + 1), StandardCharsets.UTF_8);
-        }
-        return value;
+        return HttpUtil.queryParameters(ex).get(name);
     }
 
     protected static boolean optBoolean(JsonObject body, String field, boolean fallback) throws HttpUtil.BadRequestException {

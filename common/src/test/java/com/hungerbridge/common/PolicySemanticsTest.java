@@ -183,7 +183,7 @@ public final class PolicySemanticsTest {
         TokenManager tm = new TokenManager(dir, logger);
         tm.setDebug(true);
 
-        Nonces.expiries(tm).put("expired-nonce", System.currentTimeMillis() / 1000L - 10L);
+        Nonces.addExpired(tm);
         Nonces.sweep(tm);
 
         assertFalse(dbgLevels.isEmpty());

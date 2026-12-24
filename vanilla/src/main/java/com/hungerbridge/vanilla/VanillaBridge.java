@@ -23,6 +23,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 
 import java.nio.file.Path;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
 
@@ -62,38 +63,54 @@ public final class VanillaBridge {
 
     // --- game events: the loader calls these on the server thread ---------------------------------
 
+    /**
+     * An exception would reach the Minecraft code that called, in the middle of a player joining
+     * or leaving: other mods decide what is in a death message or an advancement.
+     */
+    private void report(Consumer<GameEvents> event) {
+        if (!isRunning()) return;
+        try {
+            event.accept(GameEvents.get());
+        } catch (RuntimeException e) {
+            log.warn("Could not report a game event: " + e);
+        }
+    }
+
     /** After {@code player} was added to the player list. */
     public void playerJoined(ServerPlayer player) {
-        if (isRunning()) GameEvents.get().playerJoin(id(player), online(player));
+        report(events -> events.playerJoin(id(player), online(player)));
     }
 
     /** Before {@code player} is removed from the player list. */
     public void playerLeft(ServerPlayer player, Connection connection) {
-        if (!isRunning()) return;
-        DisconnectionDetails details = connection.getDisconnectionDetails();
-        // Minecraft stores none when the client just closes the connection.
-        LeaveReason reason = details == null ? LeaveReason.QUIT
-                : LeaveReason.of(details.reason().getContents() instanceof TranslatableContents text ? text.getKey() : null);
-        GameEvents.get().playerLeave(id(player), online(player) - 1, reason);
+        report(events -> {
+            DisconnectionDetails details = connection.getDisconnectionDetails();
+            // Minecraft stores none when the client just closes the connection.
+            LeaveReason reason = details == null ? LeaveReason.QUIT
+                    : LeaveReason.of(details.reason().getContents() instanceof TranslatableContents text ? text.getKey() : null);
+            events.playerLeave(id(player), online(player) - 1, reason);
+        });
     }
 
     public void playerChatted(ServerPlayer player, String message) {
-        if (isRunning()) GameEvents.get().playerChat(id(player), message);
+        report(events -> events.playerChat(id(player), message));
     }
 
     public void playerDied(ServerPlayer player) {
-        if (!isRunning()) return;
-        Player killer = player.getLastHurtByPlayer();
-        GameEvents.get().playerDeath(id(player), player.getCombatTracker().getDeathMessage().getString(),
-                killer == null ? null : id(killer));
+        report(events -> {
+            Player killer = player.getLastHurtByPlayer();
+            events.playerDeath(id(player), player.getCombatTracker().getDeathMessage().getString(), killer == null ? null : id(killer));
+        });
     }
 
     /** {@code advancement} was just completed. Those that aren't shown to players (recipes) are left out. */
     public void advancementEarned(ServerPlayer player, AdvancementHolder advancement) {
-        if (!isRunning() || advancement.value().display().isEmpty()) return;
-        String title = Advancement.name(advancement).getString(); // in square brackets
-        if (title.startsWith("[") && title.endsWith("]")) title = title.substring(1, title.length() - 1);
-        GameEvents.get().playerAdvancement(id(player), advancement.id().toString(), title);
+        report(events -> {
+            if (advancement.value().display().isEmpty()) return;
+            String title = Advancement.name(advancement).getString(); // in square brackets
+            if (title.startsWith("[") && title.endsWith("]")) title = title.substring(1, title.length() - 1);
+            events.playerAdvancement(id(player), advancement.id().toString(), title);
+        });
     }
 
     static PlayerId id(Player player) {

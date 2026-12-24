@@ -64,7 +64,7 @@ public final class RegressionTest {
         for (int i = 0; i < 5; i++) {
             assertEquals(TokenManager.VerifyResult.BAD_SIGNATURE, tm.verifyHmacDetailed("t", ts, "nonce-x", "00", "GET", "/ping", "", 300));
         }
-        assertTrue(Nonces.expiries(tm).isEmpty());
+        assertEquals(0, Nonces.count(tm));
     }
 
     @Test
@@ -101,7 +101,7 @@ public final class RegressionTest {
         // Regression (#34): on Fabric and NeoForge a port in use stopped the Minecraft server.
         try (var taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
             String port = String.valueOf(taken.getLocalPort());
-            for (String yaml : List.of("port: " + port, "port: 70000", "port: 0\nbind-address: not.a.host.invalid", "port: 0\nbind-address: 192.0.2.1")) {
+            for (String yaml : List.of("port: " + port, "port: 0\nbind-address: not.a.host.invalid", "port: 0\nbind-address: 192.0.2.1")) {
                 Path dir = Files.createTempDirectory("hb-port");
                 Files.writeString(dir.resolve("config.yaml"), yaml + "\n");
                 BridgeServer server = new BridgeServer(dir, Config.load(dir, entry -> {}), entry -> {}, new com.hungerbridge.common.testing.FakeExecutor());
@@ -115,7 +115,8 @@ public final class RegressionTest {
 
     @Test
     public void anInvalidConfigNamesTheFile() throws Exception {
-        for (String yaml : List.of("port: [1", "port: abc", "port:", "just text")) {
+        // Regression: 4294967297 was port 1.
+        for (String yaml : List.of("port: [1", "port: abc", "port:", "just text", "port: 70000", "port: -1", "port: 4294967297", "port: 1913.5")) {
             Path file = Files.createTempDirectory("hb-config").resolve("config.yaml");
             Files.writeString(file, yaml + "\n");
             String message = assertThrows(IllegalStateException.class, () -> Config.load(file.getParent(), entry -> {}), yaml).getMessage();

@@ -1,10 +1,13 @@
 package com.hungerbridge.common;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.events.TpsWatcher;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.http.RequestState;
+import com.hungerbridge.common.http.Workers;
 import com.hungerbridge.common.http.v2.AuthCheckHandler;
 import com.hungerbridge.common.http.v2.EventsHandler;
 import com.hungerbridge.common.http.v2.LogHandler;
@@ -39,11 +42,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The HungerBridge HTTP API (loader independent). Platform modules supply a
@@ -56,19 +56,12 @@ public final class BridgeServer {
     public static final String PROTOCOL_HEADER = "X-HungerBridge-Protocol";
 
     /**
-     * Worker threads. SSE streams hold a thread for their lifetime, so the pool must grow
-     * on demand (direct hand-off) instead of queueing behind a few core threads. When all are
-     * busy, new requests are refused ({@code AbortPolicy}: the JDK closes the connection).
-     * Running them on the calling thread would block the only thread that accepts connections.
-     */
-    private static final int MAX_WORKERS = 512;
-
-    /**
      * Seconds a client has to send one request, headers and body. The JDK has no limit by
      * default, so half-sent requests would hold every worker for good, also from addresses the
-     * IP filter refuses: it can only look at a request that has arrived. With the limit it takes
-     * a client that keeps {@link #MAX_WORKERS} of them open all the time; only a firewall (or
-     * the default bind address) keeps such a client out.
+     * IP filter refuses: it can only look at a request that has arrived. With this limit, and
+     * the one of {@link Workers} for taking the answer, it takes a client that keeps
+     * {@link Workers#MAX_WORKERS} of them open all the time; only a firewall (or the default
+     * bind address) keeps such a client out.
      */
     private static final String MAX_REQUEST_SECONDS = "10";
 
@@ -82,8 +75,8 @@ public final class BridgeServer {
     private final Runnable minecraftStopHandler;
 
     private HttpServer server;
-    private ThreadPoolExecutor pool;
-    private ScheduledExecutorService auditTimer;
+    private Workers workers;
+    private ScheduledExecutorService timer;
     private ScheduledExecutorService tpsTimer;
     private volatile boolean stopRequested;
 
@@ -117,13 +110,8 @@ public final class BridgeServer {
                     + "Change port or bind-address in " + configDir.resolve("config.yaml") + " and restart the server", e);
         }
 
-        AtomicInteger threadIds = new AtomicInteger();
-        pool = new ThreadPoolExecutor(4, MAX_WORKERS, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
-            Thread t = new Thread(r, "HungerBridge-Http-" + threadIds.incrementAndGet());
-            t.setDaemon(true);
-            return t;
-        }, new ThreadPoolExecutor.AbortPolicy());
-        server.setExecutor(pool);
+        workers = new Workers();
+        server.setExecutor(workers);
         HttpUtil.resetRateLimits();
         AuditLogger.start(logger);
 
@@ -135,20 +123,19 @@ public final class BridgeServer {
         routes.put("/pickup", new PickupHandler(config));
         routes.put("/", new NotFoundHandler(config));
 
+        List<Filter> filters = List.of(new RequestStateFilter(config, logger), new ResponseHeaderFilter(), new RemoteIpFilter(config), new AuditFilter(config));
         for (Map.Entry<String, HttpHandler> e : routes.entrySet()) {
             HttpContext context = server.createContext(e.getKey(), e.getValue());
-            context.getFilters().add(new RequestStateFilter(config, logger));
-            context.getFilters().add(new ProtocolHeaderFilter());
-            context.getFilters().add(new RemoteIpFilter(config));
-            context.getFilters().add(new AuditFilter(config));
+            context.getFilters().addAll(filters);
         }
 
-        auditTimer = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "HungerBridge-Audit");
+        timer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "HungerBridge-Timer");
             t.setDaemon(true);
             return t;
         });
-        auditTimer.scheduleAtFixedRate(AuditLogger::endMinute, 1, 1, TimeUnit.MINUTES);
+        timer.scheduleAtFixedRate(AuditLogger::endMinute, 1, 1, TimeUnit.MINUTES);
+        timer.scheduleWithFixedDelay(workers::endStuckRequests, 10, 10, TimeUnit.SECONDS);
         server.start();
         tpsTimer = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "HungerBridge-TpsWatcher");
@@ -235,13 +222,13 @@ public final class BridgeServer {
             server.stop(0);
             server = null;
         }
-        if (pool != null) {
-            pool.shutdownNow();
-            pool = null;
+        if (workers != null) {
+            workers.shutdownNow();
+            workers = null;
         }
-        if (auditTimer != null) {
-            auditTimer.shutdownNow();
-            auditTimer = null;
+        if (timer != null) {
+            timer.shutdownNow();
+            timer = null;
             AuditLogger.endMinute();
         }
         try {
@@ -298,15 +285,17 @@ public final class BridgeServer {
         }
     }
 
-    private static final class ProtocolHeaderFilter extends Filter {
+    /** Nothing here is for a cache: whoever asks it doesn't have to have a token. */
+    private static final class ResponseHeaderFilter extends Filter {
         @Override
         public String description() {
-            return "hungerbridge-protocol-header";
+            return "hungerbridge-response-headers";
         }
 
         @Override
         public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
             exchange.getResponseHeaders().set(PROTOCOL_HEADER, Integer.toString(PROTOCOL_VERSION));
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
             chain.doFilter(exchange);
         }
     }
@@ -359,29 +348,28 @@ public final class BridgeServer {
                 chain.doFilter(exchange);
                 result = exchange.getResponseCode() >= 400 ? "failure:" + exchange.getResponseCode() : "success";
             } finally {
-                String tokenId = RequestState.of(exchange).tokenId();
-                if (tokenId == null && exchange.getResponseCode() == 429) {
+                RequestState state = RequestState.of(exchange);
+                if (state.tokenId() != null) {
+                    AuditLogger.logRequest(dir, path, method, remoteIp, state.tokenId(), parameters(exchange, state.json()), state.outcome(), result);
+                } else if (state.refusedToken() != null) {
+                    AuditLogger.logRefused(dir, path, method, remoteIp, state.refusedToken(), state.refusal());
+                } else if (exchange.getResponseCode() == 429) {
                     AuditLogger.logRejected(dir, path, method, remoteIp, claimedId, "rate_limited");
-                } else if (tokenId == null) {
-                    AuditLogger.logUnauthenticated(dir, path, method, remoteIp, claimedId, result);
                 } else {
-                    Map<String, String> params = new LinkedHashMap<>();
-                    String query = exchange.getRequestURI().getRawQuery();
-                    if (query != null && !query.isBlank()) {
-                        for (String pair : query.split("&", 32)) {
-                            String[] kv = pair.split("=", 2);
-                            params.put(kv[0], kv.length > 1 ? kv[1] : "");
-                        }
-                    }
-                    com.google.gson.JsonObject json = RequestState.of(exchange).json();
-                    if (json != null) {
-                        for (var entry : json.entrySet()) {
-                            params.put(entry.getKey(), entry.getValue().isJsonPrimitive() ? entry.getValue().getAsString() : entry.getValue().toString());
-                        }
-                    }
-                    AuditLogger.logRequest(dir, path, method, remoteIp, tokenId, params, result);
+                    AuditLogger.logUnauthenticated(dir, path, method, remoteIp, claimedId, result);
                 }
             }
+        }
+
+        /** What the client sent, as the endpoint read it. */
+        private static Map<String, String> parameters(HttpExchange exchange, JsonObject json) {
+            Map<String, String> params = HttpUtil.queryParameters(exchange);
+            if (json != null) {
+                for (Map.Entry<String, JsonElement> e : json.entrySet()) {
+                    params.put(e.getKey(), e.getValue().isJsonPrimitive() ? e.getValue().getAsString() : e.getValue().toString());
+                }
+            }
+            return params;
         }
     }
 

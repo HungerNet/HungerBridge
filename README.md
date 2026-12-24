@@ -115,24 +115,30 @@ events:
 `security.yaml` — `skew-seconds` (timestamp window, default 300), `rate-limits` (`per-ip`,
 `per-token`, `pickup` token buckets), `ips` (`whitelist`/`blacklist`, CIDR supported;
 default: localhost only), `trusted-proxies` with `client-ip-header` (see *Remote access*) and
-`min-auth-version`. A mistake in `ips` or the proxy settings, or a setting that doesn't exist, makes the
-file invalid. A server started with an invalid `security.yaml` refuses every API request until the file is
-fixed and `/hb reload` is run, because a wrong guess could let everyone in.
+`min-auth-version`. A mistake in `ips` or the proxy settings, or a setting that doesn't exist or is there twice,
+makes the file invalid. A server started with an invalid `security.yaml` refuses every API request until the file is
+fixed and `/hb reload` is run, because a wrong guess could let everyone in. After a mistake in `rate-limits` the
+default applies, and the log says so.
 
 `policies.yaml` — named permission sets (see ENDPOINTS.md → *Permission nodes*). Nodes no
 endpoint checks are reported in the log at load time. Only policies in this file exist, and
 `default-expiry` must be a number of seconds. `server.run` is full control of the server; `server.*` includes neither it nor `server.stop`,
-and `players.*` doesn't include kicking, banning, the whitelist or messages.
+and `players.*` doesn't include kicking, banning, the whitelist or messages, but it does include where a player is (`players.info`).
 A policy can also limit its tokens to certain addresses (`allowed-ips`), requests per second (`rate-limit`) and
-commands (`allowed-commands`), see ENDPOINTS.md → *Limits of a policy*. A mistake in one of them, or a setting that doesn't
-exist, makes the file invalid: at startup no policy exists then, and `/hb reload` changes nothing.
+commands (`allowed-commands`), see ENDPOINTS.md → *Limits of a policy*. A mistake in one of them, a setting that doesn't
+exist, or a setting or policy that is there twice makes the file invalid: at startup no policy exists then, and
+`/hb reload` changes nothing.
 
 `/hb reload` re-reads all three files, or changes nothing if one of them is invalid; `port` and `bind-address` changes need a restart
 (the log says so). Runtime files are created only when missing, edits are never
 overwritten. Secrets live in `storage/` (`master.key`, `tokens.json`, `pickups.json`,
-`sessions.json`, `sessions.journal`, owner-only permissions where supported); audit logs in
-`logs/<date>.audit.log` (every request with a valid token, and every pickup; of requests without
-valid credentials the first few per address and minute, then `unlisted_requests=` says how many more).
+`sessions.json`, `sessions.journal`, owner-only permissions where supported).
+
+The audit log, `logs/<date>.audit.log`, has every request with a valid token and every pickup: the token
+(`token_id=`), what the client sent (`params={…}`) and, for `/players/*`, whom it was about (`player=`, `uuid=`,
+`changed=`). Of all others it has the first few per address and minute, then `unlisted_requests=` says how many more
+there were. They have a `token_id=` too if that token signed them but is revoked, expired, over its limit or not
+allowed at that address. An id that nobody proved is a `claimed_id=`.
 
 ## Remote access
 

@@ -5,6 +5,7 @@ import com.hungerbridge.common.players.PlayerException;
 import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerQuery;
 import com.hungerbridge.common.players.UserCache;
+import com.hungerbridge.common.testing.FakePlayers;
 import com.hungerbridge.common.testing.SignedHttp;
 import com.hungerbridge.common.testing.TestBridge;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +19,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -176,19 +179,61 @@ public final class PlayerEndpointsTest {
     }
 
     @Test
+    public void namesThatDifferInCaseArePlayersOfTheirOwn() throws Exception {
+        // Regression: on a server in offline mode, whoever joined as "steve" could have Steve kicked or banned instead.
+        FakePlayers players = bridge.executor.playerManager;
+        PlayerId lower = new PlayerId("steve", PlayerQuery.offlineUuid("steve"));
+        players.online.clear();
+        players.online.addAll(List.of(STEVE, lower));
+        assertEquals("steve", post(200, "/players/kick", "{\"player\":\"steve\"}").getAsJsonObject("player").get("name").getAsString());
+        assertEquals(List.of(STEVE), players.online);
+
+        post(200, "/players/whitelist", "{\"action\":\"add\",\"player\":\"steve\",\"uuid\":\"" + lower.uuid() + "\"}");
+        JsonObject ban = post(200, "/players/ban", "{\"player\":\"steve\"}");
+        assertEquals(lower.uuid().toString(), ban.getAsJsonObject("player").get("uuid").getAsString(), "listed exactly, while Steve is online");
+        assertEquals(List.of(STEVE), players.online);
+        assertEquals("Steve", post(200, "/players/message", "{\"player\":\"STEVE\",\"message\":\"hi\"}").getAsJsonObject("player").get("name").getAsString(),
+                "any case will do if there is only one");
+
+        // Steve is known, but offline: a message for him, maybe a login code, is not for steve.
+        post(200, "/players/whitelist", "{\"action\":\"add\",\"player\":\"Steve\"}");
+        players.online.clear();
+        players.online.add(lower);
+        players.received.clear();
+        assertEquals("player_not_online", post(404, "/players/message", "{\"player\":\"Steve\",\"message\":\"hi\"}").get("error").getAsString());
+        assertEquals("player_not_online", post(404, "/players/kick", "{\"player\":\"Steve\"}").get("error").getAsString());
+        assertEquals(List.of(), players.received);
+        assertEquals("steve", post(200, "/players/message", "{\"player\":\"STEVE\",\"message\":\"hi\"}").getAsJsonObject("player").get("name").getAsString());
+    }
+
+    @Test
+    public void aUserCacheThatIsBeingWrittenIsReadAgain() throws Exception {
+        // Regression: for that moment the server knew nobody, so in offline mode a ban of "alex" went to a new player instead of Alex.
+        Path file = Files.createTempFile("usercache", ".json");
+        Files.writeString(file, "[{\"name\":\"Al");
+        CompletableFuture<List<PlayerId>> read = CompletableFuture.supplyAsync(() -> UserCache.read(file));
+        Thread.sleep(20);
+        Files.writeString(file, "[{\"name\":\"Alex\",\"uuid\":\"" + UUID.randomUUID() + "\",\"expiresOn\":\"2026-01-01 10:00:00 +0000\"}]");
+        assertEquals("Alex", read.get(5, TimeUnit.SECONDS).get(0).name());
+        Files.writeString(file, "damaged");
+        assertEquals(List.of(), UserCache.read(file));
+    }
+
+    @Test
     public void theNewestUserCacheEntryWins() throws Exception {
         Path file = Files.createTempFile("usercache", ".json");
         UUID old = UUID.randomUUID();
         UUID current = UUID.randomUUID();
         Files.writeString(file, "[{\"name\":\"Alex\",\"uuid\":\"" + old + "\",\"expiresOn\":\"2025-01-01 10:00:00 +0000\"},"
                 + "{\"name\":\"alex\",\"uuid\":\"" + current + "\",\"expiresOn\":\"2026-01-01 10:00:00 +0000\"}]");
-        UserCache cache = UserCache.read(file);
-        assertEquals(current, PlayerQuery.parse("ALEX", null).resolve(cache, List.of(), false, false).uuid());
-        assertEquals("Alex", PlayerQuery.parse(old.toString(), null).resolve(cache, List.of(), false, false).name());
-        Files.writeString(file, "[{\"name\":");
+        List<PlayerId> cache = UserCache.read(file);
+        assertEquals(current, PlayerQuery.parse("ALEX", null).resolve(cache, false, false).uuid());
+        assertEquals("Alex", PlayerQuery.parse(old.toString(), null).resolve(cache, false, false).name());
         PlayerQuery alex = PlayerQuery.parse("Alex", null);
-        assertThrows(PlayerException.class, () -> alex.resolve(UserCache.read(file), List.of(), true, false), "in online mode an unknown name is not guessed");
-        assertEquals(PlayerQuery.offlineUuid("Alex"), alex.resolve(UserCache.read(file), List.of(), true, true).uuid());
+        assertEquals(current, alex.resolve(cache, false, false).uuid(), "Alex is the name's former holder");
+        assertEquals(old, alex.resolve(cache, false, true).uuid(), "in offline mode they are two players");
+        assertThrows(PlayerException.class, () -> alex.resolve(List.of(), true, false), "in online mode an unknown name is not guessed");
+        assertEquals(PlayerQuery.offlineUuid("Alex"), alex.resolve(List.of(), true, true).uuid());
         assertEquals("5627dd98-e6be-3c21-b8a8-e92344183641", PlayerQuery.offlineUuid("Steve").toString());
     }
 }

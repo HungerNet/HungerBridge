@@ -93,7 +93,11 @@ public final class IpMatcher {
 
                 return true;
             } else {
-                return InetAddress.getByName(pattern).getHostAddress().equals(InetAddress.getByName(ip).getHostAddress());
+                InetAddress wanted = InetAddress.getByName(pattern);
+                InetAddress actual = InetAddress.getByName(ip);
+                // A link-local address arrives as fe80::1%eth0; without an interface the pattern means any.
+                return pattern.contains("%") ? wanted.getHostAddress().equals(actual.getHostAddress())
+                        : java.util.Arrays.equals(wanted.getAddress(), actual.getAddress());
             }
         } catch (Exception e) {
             return false;

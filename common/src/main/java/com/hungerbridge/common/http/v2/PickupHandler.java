@@ -38,7 +38,7 @@ public final class PickupHandler implements HttpHandler {
 
             String[] parts = HttpUtil.requestPath(ex).split("/");
             // ["", "pickup", "<id>"]
-            if (parts.length != 3 || parts[2].isBlank()) {
+            if (parts.length != 3 || !parts[1].equals("pickup") || parts[2].isBlank()) {
                 HttpUtil.error(ex, 404, "not_found", "Pickup id missing", config);
                 return;
             }
@@ -69,7 +69,6 @@ public final class PickupHandler implements HttpHandler {
                 return;
             }
             RequestState.of(ex).setPickedUp(pr.tokenId);
-            ex.getResponseHeaders().set("Cache-Control", "no-store");
             HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "token_id", pr.tokenId, "token_secret", pr.secret));
         } catch (RuntimeException e) {
             if (!HttpUtil.hasResponded(ex)) HttpUtil.error(ex, 500, "internal_error", "Internal server error", config);

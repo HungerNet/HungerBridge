@@ -142,7 +142,7 @@ paths:
               type: object
               required: [command]
               properties:
-                command: { type: string, minLength: 1, maxLength: 32500 }
+                command: { type: string, minLength: 1, maxLength: 32500, description: no control characters except tab and newline }
                 show_console: { type: boolean, default: false }
       responses:
         "200":
@@ -394,7 +394,7 @@ paths:
         - name: player
           in: query
           required: true
-          description: name (in any case) or UUID
+          description: "name (in any case; if two players only differ in that, the exact one) or UUID"
           schema: { type: string }
       responses:
         "200":
@@ -446,7 +446,11 @@ paths:
                 player: { type: string, description: name or UUID }
                 reason: { $ref: "#/components/schemas/Text" }
       responses:
-        "200": { $ref: "#/components/responses/PlayerChanged" }
+        "200":
+          description: "OK; changed is false if a plugin on the server cancelled the kick"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlayerChanged" }
         default: { $ref: "#/components/responses/Error" }
 
   /players/ban:
@@ -863,13 +867,7 @@ components:
       description: "OK; changed is false if there was nothing to do"
       content:
         application/json:
-          schema:
-            type: object
-            required: [ok, changed, player]
-            properties:
-              ok: { const: true }
-              changed: { type: boolean }
-              player: { $ref: "#/components/schemas/Player" }
+          schema: { $ref: "#/components/schemas/PlayerChanged" }
     CountPerWorld:
       description: "OK; -1 = unavailable"
       content:
@@ -898,6 +896,13 @@ components:
       properties:
         name: { type: [string, "null"], description: null if the server knows only the UUID }
         uuid: { type: string, format: uuid }
+    PlayerChanged:
+      type: object
+      required: [ok, changed, player]
+      properties:
+        ok: { const: true }
+        changed: { type: boolean }
+        player: { $ref: "#/components/schemas/Player" }
     Ready:
       type: object
       required: [epoch, seq, replayed, gap]

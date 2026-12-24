@@ -1,9 +1,10 @@
 package com.hungerbridge.common.players;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -32,26 +33,51 @@ public record PlayerQuery(String name, UUID uuid) {
         return new PlayerQuery(player, uuid == null ? null : UUID.fromString(uuid));
     }
 
-    public boolean matches(PlayerId id) {
+    private boolean matches(PlayerId id) {
         return uuid != null ? uuid.equals(id.uuid()) : name.equalsIgnoreCase(id.name());
     }
 
     /**
-     * An offline player, from what this server has stored. Mojang is never asked: that would
-     * send names to a third party, and wait for it on the server thread.
+     * The one of {@code players} that is meant; {@code null} if none is. Upper and lower case
+     * only matter if there are several: a server in offline mode can have both {@code Steve} and
+     * {@code steve}, who are two players.
      *
-     * @param cache       the server's {@code usercache.json}
-     * @param listed      the players on its ban list and whitelist
+     * @param id who a player is
+     */
+    public <P> P among(Iterable<? extends P> players, Function<P, PlayerId> id) {
+        P otherCase = null;
+        for (P player : players) {
+            PlayerId candidate = id.apply(player);
+            if (!matches(candidate)) continue;
+            if (uuid != null || name.equals(candidate.name())) return player;
+            if (otherCase == null) otherCase = player;
+        }
+        return otherCase;
+    }
+
+    /**
+     * Whether {@code player}, who is {@link #among} those online, may not be the one that is
+     * meant: in offline mode the server can know somebody else who has exactly this name and is
+     * offline. Then {@link #resolve} has the answer.
+     */
+    public boolean isUnsure(PlayerId player, boolean offlineMode) {
+        return offlineMode && uuid == null && !name.equals(player.name());
+    }
+
+    /**
+     * A player who need not be online, from what this server knows. Mojang is never asked: that
+     * would send names to a third party, and wait for it on the server thread.
+     *
+     * @param known       everybody the server knows, in this order: who is online, its
+     *                    {@code usercache.json}, its ban list and whitelist
      * @param allowNew    accept a player this server has never seen: one named with both name and
      *                    UUID, or any valid name when {@code offlineMode}
      * @param offlineMode the server derives UUIDs from names
      */
-    public PlayerId resolve(UserCache cache, Collection<PlayerId> listed, boolean allowNew, boolean offlineMode) throws PlayerException {
-        PlayerId known = cache.find(this);
-        if (known != null) return known;
-        for (PlayerId id : listed) {
-            if (matches(id)) return id;
-        }
+    public PlayerId resolve(List<PlayerId> known, boolean allowNew, boolean offlineMode) throws PlayerException {
+        // In online mode the cache also has the former holders of a name, so the first one counts.
+        PlayerId player = offlineMode ? among(known, id -> id) : known.stream().filter(this::matches).findFirst().orElse(null);
+        if (player != null) return player;
         if (allowNew && name != null && name.length() <= 16 && name.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
             if (uuid != null) return new PlayerId(name, uuid);
             if (offlineMode) return new PlayerId(name, offlineUuid(name));

@@ -48,8 +48,21 @@ public final class ServerTaskTest {
         assertEquals("boom", assertThrows(ExecutionException.class, () -> task.await(100)).getCause().getMessage());
         assertEquals("fallback", task.awaitOr("fallback", 100));
 
-        ServerTask<String> refused = new ServerTask<>(() -> "never");
-        refused.fail(new IllegalStateException("stopping"));
-        assertThrows(ExecutionException.class, () -> refused.await(100));
+        ServerTask<String> failed = new ServerTask<>(() -> "never");
+        failed.fail(new IllegalStateException("the player left"));
+        assertThrows(ExecutionException.class, () -> failed.await(100));
+    }
+
+    @Test
+    public void aStoppingServerRunsNothingMore() {
+        AtomicInteger runs = new AtomicInteger();
+        ServerTask<Integer> task = new ServerTask<>(runs::incrementAndGet);
+        task.refuse();
+        ServerTimeoutException e = assertThrows(ServerTimeoutException.class, () -> task.await(5_000));
+        assertEquals("not_run", e.reason());
+        assertEquals("The server is stopping, so it was not run", e.getMessage());
+        assertEquals(-1, task.awaitOr(-1, 5_000));
+        task.run();
+        assertEquals(0, runs.get());
     }
 }

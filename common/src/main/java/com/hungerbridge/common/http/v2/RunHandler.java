@@ -47,6 +47,11 @@ public final class RunHandler extends ApiHandler {
         if (command.length() > MAX_COMMAND) {
             throw new HttpUtil.BadRequestException("Field 'command' must be at most " + MAX_COMMAND + " characters");
         }
+        // Minecraft prints what it is given: an escape sequence would control the terminal of whoever reads the
+        // console, and a carriage return without a newline would write over the beginning of the line.
+        if (command.replace("\r\n", "\n").chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\t')) {
+            throw new HttpUtil.BadRequestException("Field 'command' must not contain control characters other than newlines and tabs");
+        }
         boolean showConsole = optBoolean(body, "show_console", false);
         String tokenId = HttpUtil.authTokenId(ex);
         TokensConfig.TokenPolicy policy = HttpUtil.policy(HttpUtil.authToken(ex), config);

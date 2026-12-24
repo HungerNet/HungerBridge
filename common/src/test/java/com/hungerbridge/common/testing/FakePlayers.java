@@ -6,9 +6,7 @@ import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerInfo;
 import com.hungerbridge.common.players.PlayerManager;
 import com.hungerbridge.common.players.PlayerQuery;
-import com.hungerbridge.common.players.UserCache;
 
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,14 +31,17 @@ public class FakePlayers implements PlayerManager {
     private boolean whitelistOn;
 
     private PlayerId online(PlayerQuery query) throws PlayerException {
-        return online.stream().filter(query::matches).findFirst().orElseThrow(() -> PlayerException.notOnline(query));
+        PlayerId player = query.among(online, id -> id);
+        if (player != null && query.isUnsure(player, true)) player = resolve(query, false);
+        if (player == null || !online.contains(player)) throw PlayerException.notOnline(query);
+        return player;
     }
 
     private PlayerId resolve(PlayerQuery query, boolean allowNew) throws PlayerException {
         List<PlayerId> known = new ArrayList<>(online);
         known.addAll(bans.keySet());
         known.addAll(whitelist);
-        return query.resolve(UserCache.read(Path.of("no-such-file")), known, allowNew, true);
+        return query.resolve(known, allowNew, true);
     }
 
     private void check() throws ServerTimeoutException {

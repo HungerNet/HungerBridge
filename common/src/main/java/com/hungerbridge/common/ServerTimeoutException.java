@@ -1,6 +1,6 @@
 package com.hungerbridge.common;
 
-/** The server thread did not finish something in time (HTTP 504). */
+/** The server thread did not finish something in time, or takes no more work (HTTP 504). */
 public final class ServerTimeoutException extends Exception {
 
     private final boolean started;
@@ -11,6 +11,15 @@ public final class ServerTimeoutException extends Exception {
                 ? "Still running on the server after " + timeoutMs + " ms, so its result is unknown"
                 : "The server did not get to it within " + timeoutMs + " ms, so it was not run");
         this.started = started;
+    }
+
+    private ServerTimeoutException(String message) {
+        super(message);
+        this.started = false;
+    }
+
+    static ServerTimeoutException stopping() {
+        return new ServerTimeoutException("The server is stopping, so it was not run");
     }
 
     /** The {@code reason} of the error response. */

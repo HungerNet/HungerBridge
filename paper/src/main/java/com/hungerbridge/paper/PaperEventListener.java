@@ -20,6 +20,8 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.event.server.ServerLoadEvent;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -34,6 +36,9 @@ final class PaperEventListener implements Listener {
     private final BridgeServer bridge;
     /** Players being disconnected because of a ban: their quit event only says "kicked". */
     private final Set<UUID> banned = ConcurrentHashMap.newKeySet();
+
+    /** What {@link #kick} caused on this thread. */
+    private static final ThreadLocal<List<PlayerKickEvent>> KICKS = new ThreadLocal<>();
 
     PaperEventListener(BridgeServer bridge) {
         this.bridge = bridge;
@@ -61,8 +66,31 @@ final class PaperEventListener implements Listener {
         GameEvents.get().playerJoin(PaperPlayers.id(event.getPlayer()), Bukkit.getOnlinePlayers().size());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    /**
+     * Kicks a player, on the thread that owns them. {@link Player#kick} doesn't say whether that
+     * worked, and the player is online until the next tick in any case. But it calls the event
+     * before it returns. A plugin that cancels it may kick the player in its own way instead,
+     * which is another event.
+     *
+     * @return false if a plugin kept the player
+     */
+    static boolean kick(Player player, Component reason) {
+        List<PlayerKickEvent> events = new ArrayList<>();
+        KICKS.set(events);
+        try {
+            player.kick(reason, PlayerKickEvent.Cause.KICK_COMMAND);
+        } finally {
+            KICKS.remove();
+        }
+        events.removeIf(event -> !event.getPlayer().equals(player));
+        return events.isEmpty() || events.stream().anyMatch(event -> !event.isCancelled());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onKick(PlayerKickEvent event) {
+        List<PlayerKickEvent> kicks = KICKS.get();
+        if (kicks != null) kicks.add(event);
+        if (event.isCancelled()) return;
         if (event.getCause() == PlayerKickEvent.Cause.BANNED || event.getCause() == PlayerKickEvent.Cause.IP_BANNED) {
             banned.add(event.getPlayer().getUniqueId());
         }

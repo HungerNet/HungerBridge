@@ -1,6 +1,5 @@
 package com.hungerbridge.vanilla;
 
-import com.hungerbridge.common.ServerTask;
 import com.hungerbridge.common.ServerTimeoutException;
 import com.hungerbridge.common.players.PlayerException;
 import com.hungerbridge.common.players.PlayerId;
@@ -35,36 +34,36 @@ final class VanillaPlayers implements PlayerManager {
         return new PlayerId(player.name(), player.id());
     }
 
-    /** @throws ServerTimeoutException also if the server is stopping and takes no more work */
     private <T> T onServerThread(Callable<T> work) throws PlayerException, ServerTimeoutException {
-        ServerTask<T> task = new ServerTask<>(work);
-        server.execute(task);
-        return PlayerManager.await(task);
+        return PlayerManager.await(VanillaCommandExecutor.submit(server, work));
     }
 
-    private UserCache userCache() {
+    private List<PlayerId> userCache() {
         return UserCache.read(server.getFile("usercache.json"));
     }
 
     // --- on the server thread ---------------------------------------------------------------------
 
-    private ServerPlayer online(PlayerQuery query) {
-        return query.uuid() != null ? server.getPlayerList().getPlayer(query.uuid()) : server.getPlayerList().getPlayerByName(query.name());
+    private boolean offlineMode() {
+        return !server.usesAuthentication();
     }
 
-    private ServerPlayer requireOnline(PlayerQuery query) throws PlayerException {
-        ServerPlayer player = online(query);
+    private ServerPlayer requireOnline(PlayerQuery query, List<PlayerId> cached) throws PlayerException {
+        ServerPlayer player = query.among(server.getPlayerList().getPlayers(), VanillaBridge::id);
+        if (player != null && query.isUnsure(VanillaBridge.id(player), offlineMode())) {
+            player = server.getPlayerList().getPlayer(resolve(query, cached, false).id());
+        }
         if (player == null) throw PlayerException.notOnline(query);
         return player;
     }
 
-    private NameAndId resolve(PlayerQuery query, UserCache cache, boolean allowNew) throws PlayerException {
-        ServerPlayer player = online(query);
-        if (player != null) return player.nameAndId();
-        List<PlayerId> listed = new ArrayList<>();
-        for (UserBanListEntry entry : bans().getEntries()) if (entry.getUser() != null) listed.add(id(entry.getUser()));
-        listed.addAll(whitelisted());
-        PlayerId found = query.resolve(cache, listed, allowNew, !server.usesAuthentication());
+    private NameAndId resolve(PlayerQuery query, List<PlayerId> cached, boolean allowNew) throws PlayerException {
+        List<PlayerId> known = new ArrayList<>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) known.add(VanillaBridge.id(player));
+        known.addAll(cached);
+        for (UserBanListEntry entry : bans().getEntries()) if (entry.getUser() != null) known.add(id(entry.getUser()));
+        known.addAll(whitelisted());
+        PlayerId found = query.resolve(known, allowNew, offlineMode());
         return new NameAndId(found.uuid(), found.name() == null ? "" : found.name());
     }
 
@@ -90,9 +89,9 @@ final class VanillaPlayers implements PlayerManager {
 
     @Override
     public PlayerInfo info(PlayerQuery query) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return onServerThread(() -> {
-            NameAndId player = resolve(query, cache, false);
+            NameAndId player = resolve(query, cached, false);
             UserBanListEntry entry = bans().get(player);
             PlayerInfo.Ban ban = entry == null ? null
                     : new PlayerInfo.Ban(entry.getReason(), entry.getSource(), epochSeconds(entry.getCreated()), epochSeconds(entry.getExpires()));
@@ -109,8 +108,9 @@ final class VanillaPlayers implements PlayerManager {
 
     @Override
     public Change kick(PlayerQuery query, String reason) throws PlayerException, ServerTimeoutException {
+        List<PlayerId> cached = userCache();
         return onServerThread(() -> {
-            ServerPlayer player = requireOnline(query);
+            ServerPlayer player = requireOnline(query, cached);
             player.connection.disconnect(reason == null ? Component.translatable("multiplayer.disconnect.kicked") : Component.literal(reason));
             return new Change(VanillaBridge.id(player), true);
         });
@@ -118,9 +118,9 @@ final class VanillaPlayers implements PlayerManager {
 
     @Override
     public Change ban(PlayerQuery query, String reason, long expires) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return onServerThread(() -> {
-            NameAndId player = resolve(query, cache, true);
+            NameAndId player = resolve(query, cached, true);
             UserBanListEntry existing = bans().get(player);
             if (existing == null) {
                 bans().add(new UserBanListEntry(player, null, BAN_SOURCE, expires == 0L ? null : new Date(expires * 1000L), reason));
@@ -133,9 +133,9 @@ final class VanillaPlayers implements PlayerManager {
 
     @Override
     public Change pardon(PlayerQuery query) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return onServerThread(() -> {
-            NameAndId player = resolve(query, cache, true);
+            NameAndId player = resolve(query, cached, true);
             boolean banned = bans().get(player) != null;
             if (banned) bans().remove(player);
             return new Change(id(player), banned);
@@ -153,9 +153,9 @@ final class VanillaPlayers implements PlayerManager {
 
     @Override
     public Change whitelist(PlayerQuery query, boolean listed) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return onServerThread(() -> {
-            NameAndId player = resolve(query, cache, true);
+            NameAndId player = resolve(query, cached, true);
             boolean changed = whitelistFile().isWhiteListed(player) != listed;
             if (changed && listed) {
                 whitelistFile().add(new UserWhiteListEntry(player));
@@ -183,8 +183,9 @@ final class VanillaPlayers implements PlayerManager {
 
     @Override
     public Change message(PlayerQuery query, String text) throws PlayerException, ServerTimeoutException {
+        List<PlayerId> cached = userCache();
         return onServerThread(() -> {
-            ServerPlayer player = requireOnline(query);
+            ServerPlayer player = requireOnline(query, cached);
             player.sendSystemMessage(Component.literal(text));
             return new Change(VanillaBridge.id(player), true);
         });

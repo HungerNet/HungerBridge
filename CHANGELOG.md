@@ -1,5 +1,59 @@
 # Changelog
 
+## 5-alpha.11: security fixes
+
+### Security
+* **Anyone who could reach the API could block it.** A connection that sends requests and never reads the answers
+  kept a thread for as long as it stayed open, also without a token and from an address that the IP filter refuses.
+  There are 512 threads, so as many connections were enough. A request that takes longer than a minute is ended
+  now; streams keep their own limits.
+* **Anyone who could reach the API could fill the server's console.** Every request whose connection broke before the
+  answer was sent added an error line. Broken connections are not reported any more.
+* **A token could hide whom it acted on from the audit log**: by sending 16 other fields first, or a second
+  `player` in the query. Every parameter is listed now, and entries of `/players/*` say who the player was
+  (`player=`, `uuid=`) and whether something changed.
+* **Requests of a revoked token looked like anybody's.** Refused requests that a token signed (revoked, expired,
+  over its limit, address not allowed by its policy) had only a `claimed_id=`, among those that anybody can send.
+  They have a `token_id=` and the reason now, and are listed apart.
+* **A mistake could switch a limit off without a word.** In `rate-limits`, a negative or very large number meant "no
+  limit", and a mistyped name was ignored. In `security.yaml` and `policies.yaml`, the last of two settings or
+  policies with the same name counted, so an older `ips:` further down could replace the one above. A token whose
+  policy had been removed kept its own permissions, but none of the policy's limits.
+* **Recorded requests could use up a token's rate limit.** Whoever saw one signed request on its way could repeat it to
+  lock the token out. A repeated request no longer counts.
+* Long query strings were decoded and sorted before the signature was checked, which could take a second of CPU
+  time each. A query has at most 4096 characters and 64 parameters now.
+* `/server/run` accepted control characters, which Minecraft writes to the console as they are: a command could change
+  what an administrator sees in the terminal. Except tab and newline they are a 400 now.
+* **Fabric and NeoForge: a command could run while the server was stopping**, outside the server thread and next to the
+  saving of the worlds. It is refused now, with `reason: "not_run"`.
+* **In offline mode, `/players/*` could reach the wrong player**: `Steve` when `steve` was meant and both exist, or
+  the other way round. That includes private messages. The exact name counts now, also when that player is offline.
+* **A clock that was ahead for a while made old requests valid again.** Used nonces were forgotten by the clock alone.
+  Once it was corrected, whoever had recorded a request of the last minutes could send it a second time.
+* Smaller ones:
+  * With `trusted-proxies`, a request whose `client-ip-header` had no address in it, such as `,`, counted as the
+    proxy itself. It is refused now.
+  * A link-local address (`fe80::…`) in an IP filter never matched, not even in a blacklist.
+  * A stream took over the new secret if its token was rotated at the moment it connected, and sent what it had begun to
+    replay after its token was revoked.
+  * `/pickup-anything/<id>` redeemed a pickup link too, which a proxy's rules for `/pickup/` don't cover.
+  * All answers have `Cache-Control: no-store`; only streams had it.
+
+### Changed
+* A setting or policy that is there twice makes `security.yaml` or `policies.yaml` invalid, like one that doesn't
+  exist. In `config.yaml` it is only reported. **Check your files before updating**; the log says what is there twice.
+* `port` must be a whole number from 0 to 65535. A larger one could be taken for another port.
+* `changed` is `false` when a plugin on Paper keeps a player online who was to be kicked.
+
+### Fixed
+* On Paper, turning an enforced whitelist on or removing a player from it also disconnected operators who
+  aren't on it. They may join without being on it, and Paper's own command leaves them alone.
+* An error in the code that reports a game event could reach Minecraft on Fabric and NeoForge. It is logged now.
+* A player whose name was just being written to `usercache.json` was not found.
+* With `skew-seconds` over 300, a clock that was ahead when the server started made it refuse every request until that
+  time had come, also after the clock was corrected. Now this ends after `skew-seconds`.
+
 ## 5-alpha.10: game events and player management
 
 ### Added

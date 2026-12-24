@@ -7,6 +7,7 @@ import com.hungerbridge.common.Json;
 import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.http.Workers;
 import com.hungerbridge.common.stream.EventLog;
 import com.hungerbridge.common.stream.StreamConnection;
 import com.hungerbridge.common.stream.StreamEvent;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -75,52 +77,58 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
         connection.attachWriter();
         try {
             // The regular audit entry follows when the stream ends, which can be days later.
-            AuditLogger.logRequest(config.getConfigDir(), path(), ex.getRequestMethod(), HttpUtil.remoteIp(ex), HttpUtil.authTokenId(ex), null, "stream_opened");
+            AuditLogger.logRequest(config.getConfigDir(), path(), ex.getRequestMethod(), HttpUtil.remoteIp(ex), HttpUtil.authTokenId(ex),
+                    HttpUtil.queryParameters(ex), Map.of(), "stream_opened");
             BooleanSupplier authorized = HttpUtil.stillAuthorized(ex, config, permission());
             ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=UTF-8");
-            ex.getResponseHeaders().set("Cache-Control", "no-cache, no-transform");
+            ex.getResponseHeaders().set("Cache-Control", "no-store, no-transform");
             ex.getResponseHeaders().set("X-Accel-Buffering", "no");
-            HttpUtil.markResponded(ex);
-            ex.sendResponseHeaders(200, 0);
-            OutputStream out = ex.getResponseBody();
-
-            StringBuilder chunk = new StringBuilder(RETRY);
-            List<E> replay = sub.replay().stream().filter(wanted).toList();
-            for (E e : replay) {
-                chunk.append(frame(e));
-                if (chunk.length() < REPLAY_CHUNK) continue;
-                if (!write(connection, out, chunk.toString())) return;
-                chunk.setLength(0);
-            }
-            JsonObject ready = Json.obj("epoch", events.epoch(), "seq", sub.seq(), "replayed", replay.size(), "gap", sub.gap());
-            chunk.append("event: ready\ndata: ").append(Json.stringify(ready)).append("\n\n");
-            if (!write(connection, out, chunk.toString())) return;
-
-            while (connection.isActive()) {
-                Object item;
-                try {
-                    item = connection.next(5, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-                if (!authorized.getAsBoolean()) break; // revoked, rotated, expired or no longer permitted
-                if (item == null) continue;
-                String text;
-                if (StreamConnection.isKeepalive(item)) {
-                    text = KEEPALIVE;
-                } else {
-                    @SuppressWarnings("unchecked") // this connection only gets what its EventLog publishes
-                    E event = (E) item;
-                    if (!wanted.test(event)) continue;
-                    text = frame(event);
-                }
-                if (!write(connection, out, text)) break;
-            }
+            OutputStream out = HttpUtil.startStream(ex);
+            Workers.limitTime(false); // the connection has a limit per write instead
+            send(sub, wanted, authorized, out);
         } finally {
             connection.close();
             connection.detachWriter();
+            Workers.limitTime(true);
             ex.close();
+        }
+    }
+
+    /** Writes the replay, {@code ready} and then what happens, until either side ends the stream. */
+    private void send(EventLog.Subscription<E> sub, Predicate<E> wanted, BooleanSupplier authorized, OutputStream out) {
+        StreamConnection connection = sub.connection();
+        StringBuilder chunk = new StringBuilder(RETRY);
+        List<E> replay = sub.replay().stream().filter(wanted).toList();
+        for (E e : replay) {
+            chunk.append(frame(e));
+            if (chunk.length() < REPLAY_CHUNK) continue;
+            if (!authorized.getAsBoolean() || !write(connection, out, chunk.toString())) return;
+            chunk.setLength(0);
+        }
+        JsonObject ready = Json.obj("epoch", events.epoch(), "seq", sub.seq(), "replayed", replay.size(), "gap", sub.gap());
+        chunk.append("event: ready\ndata: ").append(Json.stringify(ready)).append("\n\n");
+        if (!authorized.getAsBoolean() || !write(connection, out, chunk.toString())) return;
+
+        while (connection.isActive()) {
+            Object item;
+            try {
+                item = connection.next(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            if (!authorized.getAsBoolean()) break; // revoked, rotated, expired or no longer permitted
+            if (item == null) continue;
+            String text;
+            if (StreamConnection.isKeepalive(item)) {
+                text = KEEPALIVE;
+            } else {
+                @SuppressWarnings("unchecked") // this connection only gets what its EventLog publishes
+                E event = (E) item;
+                if (!wanted.test(event)) continue;
+                text = frame(event);
+            }
+            if (!write(connection, out, text)) break;
         }
     }
 

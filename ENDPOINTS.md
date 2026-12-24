@@ -15,7 +15,7 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 
 | HTTP | `error` | `reason` / notes |
 |---|---|---|
-| 400 | `bad_request` | body is not a JSON object or has more than 64 values or 8 levels, a field has the wrong type or an invalid value, a required field is missing |
+| 400 | `bad_request` | body is not a JSON object or has more than 64 values or 8 levels, a query of more than 4096 characters or 64 parameters, a field has the wrong type or an invalid value, a required field is missing |
 | 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported`, `query_not_signed` |
 | 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`), `ip_not_allowed_for_token` and `command_not_allowed` (the token's policy) |
 | 404 | `not_found` | unknown endpoint or pickup |
@@ -24,8 +24,8 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 | 413 | `request_too_large` | body > 256 KiB |
 | 429 | `rate_limited` | `Retry-After` header (seconds) is always sent |
 | 500 | `internal_error` | |
-| 503 | `too_many_clients` / `unavailable` | stream limit (64, and 16 per token) reached / token manager not ready |
-| 504 | `command_timeout` | `/server/run`: the command did not finish within 5 s; `not_run` (the server thread never got to it, and it will not run later) or `still_running` (its result is unknown) |
+| 503 | `too_many_clients` / `unavailable` | stream limit reached (64, and 16 per token, each for `/server/stream` and `/server/events`) / token manager not ready |
+| 504 | `command_timeout` | `/server/run`: the command did not finish within 5 s; `not_run` (the server thread never got to it, or the server is stopping; it will not run later) or `still_running` (its result is unknown) |
 | 504 | `server_timeout` | `/players/*`: the same, with the same reasons |
 
 ## Authentication (HMAC-SHA256)
@@ -62,10 +62,11 @@ empty line. Without the header a request uses version 1 (above). Version 1 does 
 query string, so a version 1 request that has one is refused (`query_not_signed`). `/server/meta` lists the accepted `auth_versions`; `min-auth-version: 2` in
 `security.yaml` refuses version 1.
 
-Checks, in order: per-address rate limit → endpoint and method → credentials present → body →
-timestamp within `skew-seconds` (default 300) → token + signature → address allowed by the policy → per-token rate limit →
-revocation / expiry → nonce not seen before (only requests that got this far are recorded) →
-permission node. Golden test vectors: `common/src/test/resources/protocol-vectors.json`
+Checks, in order: address allowed by `ips` → per-address rate limit → endpoint and method → credentials
+present → size of the query → body → timestamp within `skew-seconds` (default 300) → token + signature →
+revocation / expiry → nonce not seen before → address allowed by the policy → per-token rate limit →
+permission node. A nonce is recorded once its request has passed the rate limits, so a throttled request can
+be sent again as it is. Golden test vectors: `common/src/test/resources/protocol-vectors.json`
 (shared with HungerBridgePy).
 
 ### Tokens
@@ -90,7 +91,9 @@ client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<h
 
 `server.*` does not include `server.run` and `server.stop`, and `players.*` does not include
 `players.kick`, `players.ban`, `players.whitelist` and `players.message`: only their own name
-or `*` grants them. `/auth/check` needs no node.
+or `*` grants them. `players.*` does include `players.info`, which tells where a player is, and `events.*`
+what players say. A wildcard also grants the nodes that later versions add to its group, so list nodes by name
+for a token that should never get more. `/auth/check` needs no node.
 
 ### Limits of a policy
 
@@ -106,8 +109,10 @@ policies:
 ```
 
 * `allowed-ips`: where its tokens may connect from. It applies in addition to `ips` in
-  `security.yaml`, so an address must pass both. An empty list admits nobody.
-* `rate-limit`: replaces `per-token` of `security.yaml` for its tokens. Each token has its own bucket.
+  `security.yaml`, so an address must pass both. An empty list admits nobody. It does not apply to the pickup
+  link of a new token, which has no signature yet.
+* `rate-limit`: replaces `per-token` of `security.yaml` for its tokens. Each token has its own bucket. `per-ip`
+  still applies as well, so raise it too for a client that needs more than that.
 * `allowed-commands`: what its tokens may run through `/server/run`. An empty list allows nothing.
   * Only the command's name counts, in any case, with or without `/`. Its arguments are not checked:
     `whitelist` allows `whitelist off` too.
@@ -116,7 +121,9 @@ policies:
   * `execute`, `function`, `return`, `schedule` and `debug` can't be listed because they run other
     commands. `setblock`, `fill`, `clone`, `data`, `summon`, `give`, `loot`, `item` and `place` can create command
     blocks or other things that run commands: list them only for tokens you trust with every command. The same goes
-    for `op`, and for plugin commands that run others, such as `sudo`.
+    for `op`, `datapack` and `test`, and for plugin commands that run others, such as `sudo`.
+  * `tellraw` and `dialog` can show players a text that runs a command when they click on it, with the player's
+    own permissions, so with an operator's if one clicks.
 
 A mistake in one of these settings, or a setting that doesn't exist, makes `policies.yaml` invalid.
 
@@ -176,8 +183,10 @@ doesn't answer within 2 s.
 → { "ok": true, "output": ["Seed: [1234567890]"] }
 ```
 
-`command` has at most 32500 characters. **`server.run` is full control of the server**: it
-includes `stop` and `op`, whatever other nodes the token has.
+`command` has at most 32500 characters and no control characters except tab and newline. Fabric and NeoForge
+write a newline to the console as it is, so `say` can add lines there that look like others; the audit log always
+has the command as it was sent. **`server.run` is full control of the server**: it includes `stop` and `op`,
+whatever other nodes the token has.
 
 Runs with console permissions on the main thread (Paper/Purpur), the global region (Folia)
 or the server thread (Fabric, NeoForge). The output is the command's **feedback**, captured from a
@@ -195,6 +204,7 @@ commands.
 
 A command that did not finish within 5 s is a 504 `command_timeout`. With `reason: "not_run"` the server
 never got to it and won't run it later, so it is safe to try again. With `"still_running"` it is running.
+A server that is stopping runs no more commands: they are a `not_run` at once.
 
 A token whose policy has `allowed-commands` gets a 403 with `reason: "command_not_allowed"` for
 any other command.
@@ -202,7 +212,8 @@ any other command.
 ### `/players/*`
 
 `player` is a name (in any case) or a UUID with dashes, and `reason` and `message` are plain text of
-1–256 characters: colour codes and JSON in them are shown as they are.
+1–256 characters. JSON in them is shown as it is, but Minecraft's clients turn `§` codes into colours. The
+server writes the reason of a kick to its console, and a newline in it can add a line there that looks like others.
 
 ```json
 GET /players/info?player=steve
@@ -221,15 +232,20 @@ POST /players/message    { "player": "Steve", "message": "Hello" }
 
 * `changed: false` means it was so already (banned, not banned, on the whitelist...), which is not an error.
   Banning a player who is banned already keeps the existing ban, with its reason and `expires`.
-* `kick` and `message` need an online player (404 `player_not_online`).
+* `kick` and `message` need an online player (404 `player_not_online`). On Paper, `changed: false` for a kick means
+  that a plugin cancelled it: the player is still there.
 * `ban`: without `duration_seconds` the ban is permanent (`expires: 0`). `ban` in `/players/info` is null or has
   `reason`, `source`, `created` and `expires` (epoch seconds).
 * From `gamemode` on, the fields of `/players/info` are null while the player is offline. `world` is a key of `/world/chunks`.
 * Names of offline players are looked up on this server only: players who joined, and its ban list and whitelist. Mojang
   is never asked. Any other name is a 404 `player_not_found`. To ban or whitelist someone who never
-  joined, add their `uuid`: `{ "action": "add", "player": "Alex", "uuid": "…" }`. In offline mode the name is enough.
+  joined, add their `uuid`: `{ "action": "add", "player": "Alex", "uuid": "…" }`.
+* In offline mode the name is enough, and `Steve` and `steve` can be two players. If the server knows both, the exact
+  name counts. A Fabric or NeoForge server behind a proxy such as Velocity is in offline mode too, while its players
+  have the UUIDs of their accounts, so add the `uuid` there.
 * Where the whitelist is enforced (`enforce-whitelist` in `server.properties`), turning it on and removing a player
-  disconnects those who aren't on it, as with Minecraft's command.
+  disconnects those who aren't on it, as the server's own command does. Paper, Purpur and Folia leave operators alone,
+  Fabric and NeoForge don't, but operators can join again.
 * On Paper in online mode, a player who never joined is whitelisted by UUID only, so `name` in the whitelist is null and removing them takes the UUID.
 
 ### `POST /server/log`

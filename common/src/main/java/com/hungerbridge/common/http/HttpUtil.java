@@ -22,8 +22,10 @@ import java.io.OutputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -47,6 +49,11 @@ public final class HttpUtil {
     /** Endpoints take one flat object with a few fields. */
     static final int MAX_BODY_VALUES = 64;
     static final int MAX_BODY_DEPTH = 8;
+    /** Of the query, which is decoded, sorted and encoded again before the signature can be checked. */
+    static final int MAX_QUERY_CHARS = 4096;
+    static final int MAX_QUERY_PARAMETERS = 64;
+    /** Addresses of {@code client-ip-header} that are looked at, from the right. */
+    private static final int MAX_PROXIES = 32;
 
     private HttpUtil() {}
 
@@ -64,32 +71,45 @@ public final class HttpUtil {
         public PayloadTooLargeException(String message) { super(message); }
     }
 
+    /**
+     * The connection broke while the response was written. Not worth a line in the server's
+     * console: whoever breaks connections could fill it, without any credentials.
+     */
+    static final class ClientGoneException extends IOException {
+        ClientGoneException(IOException cause) { super(cause); }
+    }
+
     // ------------------------------------------------------------------------------------
     // Rate limiting (token buckets keyed by IP / token / pickup)
     // ------------------------------------------------------------------------------------
 
-    private static final class TokenBucket {
+    static final class TokenBucket {
         final int burst;
         final double refillPerNano;
         double tokens;
         long lastRefillNanos;
-        volatile long lastUsedNanos;
 
         TokenBucket(int burst, int rps) {
             this.burst = Math.max(1, burst);
             this.refillPerNano = Math.max(0.0, rps) / 1_000_000_000.0;
             this.tokens = this.burst;
             this.lastRefillNanos = System.nanoTime();
-            this.lastUsedNanos = this.lastRefillNanos;
+        }
+
+        private void refill(long now) {
+            tokens = Math.min(burst, tokens + Math.max(0L, now - lastRefillNanos) * refillPerNano);
+            lastRefillNanos = now;
+        }
+
+        /** Then it is like a new one, and can be forgotten. */
+        synchronized boolean isFull(long now) {
+            refill(now);
+            return tokens >= burst;
         }
 
         /** Returns 0 if a token was consumed, otherwise the seconds until one is available. */
         synchronized long tryConsume() {
-            long now = System.nanoTime();
-            lastUsedNanos = now;
-            long elapsed = Math.max(0L, now - lastRefillNanos);
-            tokens = Math.min(burst, tokens + elapsed * refillPerNano);
-            lastRefillNanos = now;
+            refill(System.nanoTime());
             if (tokens >= 1.0) {
                 tokens -= 1.0;
                 return 0L;
@@ -101,21 +121,20 @@ public final class HttpUtil {
     }
 
     private static final ConcurrentHashMap<String, TokenBucket> BUCKETS = new ConcurrentHashMap<>();
-    private static final long BUCKET_IDLE_NANOS = 10L * 60L * 1_000_000_000L;
     private static final long BUCKET_SWEEP_NANOS = 60L * 1_000_000_000L;
     private static final AtomicLong LAST_SWEEP = new AtomicLong(System.nanoTime());
 
     /**
      * Seconds the caller must wait, or 0 if allowed. Consumes one token if allowed. {@code id}
      * must be short and hard to vary (an address, an <i>authenticated</i> token): every id
-     * takes memory until it has been idle for a while.
+     * takes memory until its bucket has filled up again.
      */
     private static long consume(String kind, String id, RateLimits.Bucket cfg) {
         if (cfg == null || cfg.burst() <= 0 || cfg.rps() <= 0 || id == null) return 0L;
         long now = System.nanoTime();
         long last = LAST_SWEEP.get();
         if (now - last > BUCKET_SWEEP_NANOS && LAST_SWEEP.compareAndSet(last, now)) {
-            BUCKETS.values().removeIf(b -> now - b.lastUsedNanos > BUCKET_IDLE_NANOS);
+            BUCKETS.values().removeIf(b -> b.isFull(now));
         }
         // settings are part of the key so a config reload takes effect immediately
         String key = kind + ':' + id + ':' + cfg.burst() + '/' + cfg.rps();
@@ -143,7 +162,8 @@ public final class HttpUtil {
      * Resolves the client's address. Only a peer listed in {@code trusted-proxies} can name
      * another one: the right-most address in {@code client-ip-header} that is not a trusted
      * proxy itself (everything left of it is what the client claimed). A header that is not a
-     * list of addresses gives {@code "unknown"}, which no IP filter lets through.
+     * list of addresses, or a very long one, gives {@code "unknown"}, which no IP filter lets
+     * through.
      */
     public static String resolveRemoteIp(HttpExchange ex, Config config) {
         String peer = peerIp(ex);
@@ -151,11 +171,11 @@ public final class HttpUtil {
         if (security == null || !IpMatcher.matchesAny(security.trustedProxies(), peer)) return peer;
         List<String> values = ex.getRequestHeaders().get(security.clientIpHeader());
         if (values == null || values.isEmpty()) return peer;
-        String[] hops = String.join(",", values).split(",");
+        String[] hops = String.join(",", values).split(",", -1);
         String client = peer;
         for (int i = hops.length - 1; i >= 0; i--) {
             client = withoutPort(hops[i].trim());
-            if (!IpMatcher.isAddress(client)) return "unknown";
+            if (hops.length - i > MAX_PROXIES || !IpMatcher.isAddress(client)) return "unknown";
             if (!IpMatcher.matchesAny(security.trustedProxies(), client)) return client;
         }
         return client;
@@ -227,14 +247,33 @@ public final class HttpUtil {
     }
 
     /**
+     * Refuses a query that no endpoint has a use for, before {@link #authenticate} works on it.
+     *
+     * @throws BadRequestException more than {@link #MAX_QUERY_CHARS} characters or
+     *                             {@link #MAX_QUERY_PARAMETERS} parameters
+     */
+    static void requireShortQuery(HttpExchange ex) throws BadRequestException {
+        String query = ex.getRequestURI().getRawQuery();
+        if (query == null || query.length() <= MAX_QUERY_CHARS && query.chars().filter(c -> c == '&').count() < MAX_QUERY_PARAMETERS) return;
+        throw new BadRequestException("The query must have at most " + MAX_QUERY_CHARS + " characters and " + MAX_QUERY_PARAMETERS + " parameters");
+    }
+
+    /** The query's parameters, decoded. Of a repeated one, the last in the order that is signed counts. */
+    public static Map<String, String> queryParameters(HttpExchange ex) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        RequestSigning.queryParameters(ex.getRequestURI().getRawQuery()).forEach(p -> parameters.put(p.getKey(), p.getValue()));
+        return parameters;
+    }
+
+    /**
      * Verifies the request's signature. {@code path} is the endpoint's path and {@code body}
      * the already parsed JSON body (null for GET). Does not write a response; see
      * {@link #writeAuthFailure}.
      *
-     * <p>What the token's policy says about addresses and requests counts only now that its name
-     * is proven. The per-token limit applies <i>after</i> the signature check, so that nobody can use up
-     * a token's requests by naming it, and <i>before</i> the nonce is stored, so that a
-     * throttled request can be retried unchanged.
+     * <p>Everything about the token counts only now that its name is proven. The per-token limit
+     * applies <i>after</i> the signature and the nonce are checked, so that nobody can use up a
+     * token's requests by naming it or by repeating one of them, and <i>before</i> the nonce is
+     * stored, so that a throttled request can be retried unchanged.
      */
     public static AuthResult authenticate(HttpExchange ex, Config config, String path, JsonObject body) {
         TokenManager tm = config == null ? null : config.getTokenManager();
@@ -264,40 +303,45 @@ public final class HttpUtil {
         }
         String signed = ex.getRequestMethod().toUpperCase(java.util.Locale.ROOT) + "\n" + path + "\n" + query + timestamp + "\n" + nonce + "\n"
                 + (body == null ? "" : RequestSigning.canonicalizeJson(body));
+        // The secret that is about to be checked: the token can get another one at any moment.
+        TokenManager.Token token = tm.listTokens().get(tokenId);
+        String salt = token == null ? null : token.salt;
         TokenManager.VerifyResult vr = tm.verifySignature(tokenId, timestamp, nonce, signature, signed, 0L);
+        if (vr == TokenManager.VerifyResult.OK) vr = tm.check(tokenId, salt, nonce);
         if (vr == TokenManager.VerifyResult.OK) {
-            TokensConfig.TokenPolicy policy = policy(tm.listTokens().get(tokenId), config);
-            if (policy != null && !policy.allowsAddress(remoteIp(ex))) return AuthResult.fail(403, "forbidden", "ip_not_allowed_for_token");
+            TokensConfig.TokenPolicy policy = policy(token, config);
+            if (policy != null && !policy.allowsAddress(remoteIp(ex))) {
+                return refuse(ex, tokenId, AuthResult.fail(403, "forbidden", "ip_not_allowed_for_token"));
+            }
             long wait = consume("token", tokenId, tokenRateLimit(policy, config));
             if (wait > 0L) {
                 AuthResult r = AuthResult.fail(429, "rate_limited", null);
                 r.retryAfterSeconds = wait;
-                return r;
+                return refuse(ex, tokenId, r);
             }
-            vr = tm.commit(tokenId, timestamp, nonce, 0L);
+            vr = tm.commit(tokenId, salt, timestamp, nonce, 0L);
         }
         switch (vr) {
             case OK:
                 break;
             case BAD_TIMESTAMP:
                 return AuthResult.fail(401, "unauthorized", "timestamp_out_of_range");
-            case NONCE_REPLAY:
+            case NONCE_REPLAY: // whoever sent it need not hold the secret
                 return AuthResult.fail(401, "unauthorized", "nonce_replay");
             case REVOKED:
-                return AuthResult.fail(401, "unauthorized", "token_revoked");
+                return refuse(ex, tokenId, AuthResult.fail(401, "unauthorized", "token_revoked"));
             case EXPIRED:
-                return AuthResult.fail(401, "unauthorized", "token_expired");
+                return refuse(ex, tokenId, AuthResult.fail(401, "unauthorized", "token_expired"));
             case INTERNAL_ERROR:
                 return AuthResult.fail(500, "internal_error", null);
             default: // NO_TOKEN, BAD_SIGNATURE: indistinguishable on purpose
                 return AuthResult.fail(401, "unauthorized", "invalid_credentials");
         }
 
-        TokenManager.Token token = tm.listTokens().get(tokenId);
-        if (token == null) return AuthResult.fail(401, "unauthorized", "invalid_credentials");
         RequestState state = RequestState.of(ex);
         state.tokenId = tokenId;
         state.token = token;
+        state.salt = salt;
         AuthResult ok = new AuthResult();
         ok.ok = true;
         ok.status = 200;
@@ -305,6 +349,12 @@ public final class HttpUtil {
         ok.tokenId = tokenId;
         ok.token = token;
         return ok;
+    }
+
+    /** The audit log names the token of a request that it signed, also when it is refused. */
+    private static AuthResult refuse(HttpExchange ex, String tokenId, AuthResult r) {
+        RequestState.of(ex).refuse(tokenId, r.reason != null ? r.reason : r.error);
+        return r;
     }
 
     public static void writeAuthFailure(HttpExchange ex, AuthResult r) throws IOException {
@@ -338,11 +388,15 @@ public final class HttpUtil {
         return policy != null && policy.rateLimit != null ? policy.rateLimit : config.getRateLimitSettings().perToken();
     }
 
-    /** Token permissions + policy permissions. */
+    /**
+     * Token permissions + policy permissions. None if the token's policy doesn't exist: nobody
+     * knows what the policy took away from it.
+     */
     public static List<String> mergedPermissions(TokenManager.Token token, Config config) {
         LinkedHashSet<String> perms = new LinkedHashSet<>();
-        if (token != null && token.permissions != null) perms.addAll(token.permissions);
         TokensConfig.TokenPolicy policy = policy(token, config);
+        if (token != null && policy == null && !isBlank(token.policyId)) return List.of();
+        if (token != null && token.permissions != null) perms.addAll(token.permissions);
         if (policy != null) perms.addAll(policy.permissions);
         return Permissions.normalize(perms);
     }
@@ -371,7 +425,7 @@ public final class HttpUtil {
      */
     public static java.util.function.BooleanSupplier stillAuthorized(HttpExchange ex, Config config, String permission) {
         TokenManager.Token token = authToken(ex);
-        String salt = token.salt;
+        String salt = RequestState.of(ex).salt;
         String ip = remoteIp(ex);
         return () -> isUsableFrom(ip, token, salt, config)
                 && Permissions.matches(permission, mergedPermissions(token, config))
@@ -391,27 +445,31 @@ public final class HttpUtil {
      * Reads the request body as a JSON object (null if empty) and caches it on the exchange.
      *
      * @throws PayloadTooLargeException body over {@link #MAX_REQUEST_BODY_BYTES}
-     * @throws BadRequestException      body is not a JSON object, or has more than
+     * @throws BadRequestException      body is incomplete, not a JSON object, or has more than
      *                                  {@link #MAX_BODY_VALUES} values or {@link #MAX_BODY_DEPTH} levels
      */
-    public static JsonObject readJson(HttpExchange ex) throws IOException {
-        byte[] bytes;
-        try (InputStream in = ex.getRequestBody()) {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    public static JsonObject readJson(HttpExchange ex) throws PayloadTooLargeException, BadRequestException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        int total = 0;
+        try {
+            // Not a try with resources: after an invalid chunk, the JDK's close() throws the very same
+            // exception again, and adding it to itself is an IllegalArgumentException.
+            InputStream in = ex.getRequestBody();
             byte[] buffer = new byte[8192];
-            int total = 0;
             int read;
             while ((read = in.read(buffer)) != -1) {
                 total += read;
-                if (total <= MAX_REQUEST_BODY_BYTES) baos.write(buffer, 0, read);
+                if (total <= MAX_REQUEST_BODY_BYTES) bytes.write(buffer, 0, read);
                 else if (total > MAX_DISCARDED_BODY_BYTES) break;
             }
-            if (total > MAX_REQUEST_BODY_BYTES) {
-                throw new PayloadTooLargeException("Request body exceeds " + MAX_REQUEST_BODY_BYTES + " bytes");
-            }
-            bytes = baos.toByteArray();
+            in.close();
+        } catch (IOException e) { // the connection broke, or a chunk is invalid
+            throw new BadRequestException("Request body could not be read");
         }
-        String body = new String(bytes, StandardCharsets.UTF_8).trim();
+        if (total > MAX_REQUEST_BODY_BYTES) {
+            throw new PayloadTooLargeException("Request body exceeds " + MAX_REQUEST_BODY_BYTES + " bytes");
+        }
+        String body = bytes.toString(StandardCharsets.UTF_8).trim();
         if (body.isEmpty()) return null;
         JsonElement parsed;
         try {
@@ -493,19 +551,30 @@ public final class HttpUtil {
         return RequestState.of(ex).responded;
     }
 
-    public static void markResponded(HttpExchange ex) {
+    /** Sends the headers of a 200 whose body has no end yet, and returns that body. */
+    public static OutputStream startStream(HttpExchange ex) throws IOException {
         RequestState.of(ex).responded = true;
+        try {
+            ex.sendResponseHeaders(200, 0);
+        } catch (IOException e) {
+            throw new ClientGoneException(e);
+        }
+        return ex.getResponseBody();
     }
 
     public static void writeJson(HttpExchange ex, int status, JsonObject body) throws IOException {
         if (hasResponded(ex)) return;
-        markResponded(ex);
+        RequestState.of(ex).responded = true;
         byte[] bytes = Json.stringify(body).getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         boolean head = "HEAD".equalsIgnoreCase(ex.getRequestMethod());
-        ex.sendResponseHeaders(status, head ? -1 : bytes.length);
-        try (OutputStream out = ex.getResponseBody()) {
-            if (!head) out.write(bytes);
+        try {
+            ex.sendResponseHeaders(status, head ? -1 : bytes.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                if (!head) out.write(bytes);
+            }
+        } catch (IOException e) {
+            throw new ClientGoneException(e);
         }
     }
 

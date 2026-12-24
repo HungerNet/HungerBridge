@@ -4,6 +4,10 @@ import com.google.gson.JsonObject;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * Per-request state (authenticated token, parsed body, "response sent" flag).
  *
@@ -26,6 +30,11 @@ public final class RequestState {
     JsonObject json;
     String tokenId;
     TokenManager.Token token;
+    /** The salt of the token's secret that signed the request. */
+    String salt;
+    private String refusedToken;
+    private String refusal;
+    private final Map<String, String> outcome = new LinkedHashMap<>();
 
     private RequestState(HttpExchange exchange) {
         this.exchange = exchange;
@@ -53,6 +62,30 @@ public final class RequestState {
     /** The passkey of a pickup proves what a signature would: the audit log names the token. */
     public void setPickedUp(String pickedUpTokenId) {
         tokenId = pickedUpTokenId;
+    }
+
+    /** The signature is right, so the audit log can name the token, but the request is refused. */
+    void refuse(String signedBy, String reason) {
+        refusedToken = signedBy;
+        refusal = reason;
+    }
+
+    /** What came of the request, for the audit log: only a handler knows who {@code "player": "steve"} is. */
+    public void note(String name, String value) {
+        outcome.put(name, value);
+    }
+
+    public Map<String, String> outcome() {
+        return Collections.unmodifiableMap(outcome);
+    }
+
+    /** The token that signed a refused request; {@code null} if nothing proves who sent it. */
+    public String refusedToken() {
+        return refusedToken;
+    }
+
+    public String refusal() {
+        return refusal;
     }
 
     public JsonObject json() {

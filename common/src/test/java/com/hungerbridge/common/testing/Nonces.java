@@ -2,6 +2,7 @@ package com.hungerbridge.common.testing;
 
 import com.hungerbridge.common.security.TokenManager;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -18,11 +19,22 @@ public final class Nonces {
     }
 
     @SuppressWarnings("unchecked")
-    public static Map<String, Long> expiries(TokenManager tokens) throws ReflectiveOperationException {
+    private static Map<String, Object> remembered(TokenManager tokens) throws ReflectiveOperationException {
         Object guard = guard(tokens);
-        Field f = guard.getClass().getDeclaredField("nonceExpiries");
+        Field f = guard.getClass().getDeclaredField("nonces");
         f.setAccessible(true);
-        return (Map<String, Long>) f.get(guard);
+        return (Map<String, Object>) f.get(guard);
+    }
+
+    public static int count(TokenManager tokens) throws ReflectiveOperationException {
+        return remembered(tokens).size();
+    }
+
+    /** Adds one that the next {@link #sweep} forgets. */
+    public static void addExpired(TokenManager tokens) throws ReflectiveOperationException {
+        Constructor<?> expiry = Class.forName(guard(tokens).getClass().getName() + "$Expiry").getDeclaredConstructors()[0];
+        expiry.setAccessible(true);
+        remembered(tokens).put("expired-nonce", expiry.newInstance(System.currentTimeMillis() / 1000L - 10L, System.nanoTime() - 1L));
     }
 
     public static void sweep(TokenManager tokens) throws ReflectiveOperationException {

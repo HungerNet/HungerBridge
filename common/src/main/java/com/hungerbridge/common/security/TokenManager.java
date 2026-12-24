@@ -166,15 +166,25 @@ public final class TokenManager {
     }
 
     /**
-     * Accepts an authentic request ({@link #verifySignature} returned OK) once: a token that is
-     * revoked or expired is refused, then the nonce is recorded. So only requests with a usable
-     * token are stored, and forged ones can't burn a nonce.
+     * Whether an authentic request ({@link #verifySignature} returned OK) would be accepted; changes
+     * nothing. {@code salt} is the token's from before the signature was verified: a token that was
+     * rotated, or removed and created again since then, is not the one that signed.
      */
-    public VerifyResult commit(String tokenId, String timestampStr, String nonce, long allowedSkewSeconds) {
+    public VerifyResult check(String tokenId, String salt, String nonce) {
         Token token = store.get(tokenId);
-        if (token == null) return VerifyResult.NO_TOKEN;
+        if (token == null || !Objects.equals(token.salt, salt)) return VerifyResult.NO_TOKEN;
         if (token.revoked) return VerifyResult.REVOKED;
         if (token.isExpired()) return VerifyResult.EXPIRED;
+        return replays.isUsed(tokenId, nonce) ? VerifyResult.NONCE_REPLAY : VerifyResult.OK;
+    }
+
+    /**
+     * Accepts an authentic request once: what {@link #check} lets through has its nonce recorded.
+     * So only requests with a usable token are stored, and forged ones can't burn a nonce.
+     */
+    public VerifyResult commit(String tokenId, String salt, String timestampStr, String nonce, long allowedSkewSeconds) {
+        VerifyResult result = check(tokenId, salt, nonce);
+        if (result != VerifyResult.OK) return result;
         return replays.claim(tokenId, nonce, Long.parseLong(timestampStr.trim()), allowedSkewSeconds) ? VerifyResult.OK : VerifyResult.NONCE_REPLAY;
     }
 
@@ -182,8 +192,10 @@ public final class TokenManager {
     public VerifyResult verifyHmacDetailed(String tokenId, String timestampStr, String nonce, String signature, String method, String path, String canonicalBody, long allowedSkewSeconds) {
         String signed = (method == null ? "" : method.trim().toUpperCase(Locale.ROOT)) + "\n" + RequestSigning.normalizePath(path) + "\n" + timestampStr + "\n" + nonce
                 + "\n" + (canonicalBody == null ? "" : canonicalBody);
+        Token token = tokenId == null ? null : store.get(tokenId);
+        String salt = token == null ? null : token.salt;
         VerifyResult result = verifySignature(tokenId, timestampStr, nonce, signature, signed, allowedSkewSeconds);
-        return result == VerifyResult.OK ? commit(tokenId, timestampStr, nonce, allowedSkewSeconds) : result;
+        return result == VerifyResult.OK ? commit(tokenId, salt, timestampStr, nonce, allowedSkewSeconds) : result;
     }
 
     public boolean verifyHmac(String tokenId, String timestampStr, String nonce, String signature, String method, String path, String canonicalBody, long allowedSkewSeconds) {

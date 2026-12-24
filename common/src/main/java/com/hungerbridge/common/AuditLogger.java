@@ -22,25 +22,31 @@ import java.util.regex.Pattern;
  *   <li>One entry is one line: everything a client controls is escaped ({@link #quote}).</li>
  *   <li>Commands are written in full. Only the value of a {@code secret=...} style pair is
  *       redacted, so mentioning such a word can't hide a command.</li>
- *   <li>{@code token_id} is an authenticated token. An id that was only claimed is
+ *   <li>{@code token_id} is a token that signed the request. An id that was only claimed is
  *       {@code claimed_id}.</li>
- *   <li>Requests without valid credentials can neither fill the disk nor hide: each minute lists
- *       a few per client and result, and {@link #endMinute} adds how many more there were. That
- *       is at most about 20 MiB a day. There is no daily limit, because whoever used it up would go
- *       unnoticed for the rest of the day.</li>
+ *   <li>Every accepted request has its entry, with all of its parameters.</li>
+ *   <li>Refused ones can neither fill the disk nor hide: each minute lists a few per client and
+ *       result, and {@link #endMinute} adds how many more there were. That is at most about
+ *       20 MiB a day. There is no daily limit, because whoever used it up would go unnoticed for
+ *       the rest of the day. Those that a token signed are listed apart, with as much room again,
+ *       so that the ones that anybody can send can't crowd them out.</li>
  * </ul>
  */
 public final class AuditLogger {
 
-    /** Unauthenticated requests listed per minute, all clients together. */
+    /** Refused requests listed per minute, all clients together. */
     static final int LISTED_BYTES_PER_MINUTE = 8 * 1024;
     /** Clients (times results) counted separately per minute; the rest are {@code other}. */
     static final int MAX_SOURCES = 40;
-    /** Unauthenticated requests listed per minute, client and result. */
+    /** Refused requests listed per minute, client and result. */
     static final int LISTED_PER_SOURCE = 5;
+    /** Characters of a parameter's name or value; fewer if there are many, see {@link #MAX_PARAMS}. */
     private static final int MAX_VALUE = 256;
-    private static final int MAX_PARAMS = 16;
-    /** Of an unauthenticated request; a token id has at most 128 characters. */
+    /** Characters of all names, and of all values. Leaving parameters out instead would hide the ones that matter behind others. */
+    private static final int MAX_PARAMS = 4096;
+    /** Characters of a name or value that are always there: a UUID's. */
+    private static final int MIN_VALUE = 36;
+    /** Of a refused request; a token id has at most 128 characters. */
     private static final int MAX_BRIEF = 128;
     private static final long MINUTE_NANOS = 60_000_000_000L;
 
@@ -50,24 +56,67 @@ public final class AuditLogger {
             "(?i)((?:passkey|password|passwd|secret|token|signature|authorization|cookie)=)[^\\s,;&\\]}\"']+");
     private static final Pattern SECRET_KEY = Pattern.compile("(?i)secret|pass|token|key|signature|cookie|authorization");
 
-    /** The unauthenticated requests of one client with one result in the current minute. */
+    /** The refused requests of one client with one result in the current minute. */
     private static final class Source {
         final Path configDir;
         final String client;
+        final String tokenId;
         final String result;
         int listed;
         long unlisted;
 
-        Source(Path configDir, String client, String result) {
+        Source(Path configDir, String client, String tokenId, String result) {
             this.configDir = configDir;
             this.client = client;
+            this.tokenId = tokenId;
             this.result = result;
         }
     }
 
+    /** The refused requests of the current minute. Guarded by {@link #LOCK}. */
+    private static final class Refused {
+        private final Map<String, Source> sources = new LinkedHashMap<>();
+        private int listedBytes;
+
+        /** Writes {@code entry}, or counts it if there were too many. */
+        void add(Path configDir, String remoteIp, String tokenId, String result, String entry, int maxListed) {
+            String client = IpMatcher.client(remoteIp);
+            String what = ' ' + tokenId + ' ' + result;
+            if (!sources.containsKey(client + what) && sources.size() >= MAX_SOURCES) client = "other";
+            Source source = sources.get(client + what);
+            if (source == null) {
+                source = new Source(configDir, client, tokenId, result);
+                sources.put(client + what, source);
+            }
+            if (source.listed >= maxListed || listedBytes + entry.length() > LISTED_BYTES_PER_MINUTE) {
+                source.unlisted++;
+                return;
+            }
+            source.listed++;
+            listedBytes += entry.length();
+            write(configDir, entry);
+        }
+
+        void endMinute() {
+            for (Source source : sources.values()) {
+                if (source.unlisted == 0L) continue;
+                write(source.configDir, DateTimeFormatter.ISO_INSTANT.format(Instant.now()) + " remote_ip=" + value(source.client)
+                        + " token_id=" + (source.tokenId == null ? "-" : value(source.tokenId)) + " unlisted_requests=" + source.unlisted
+                        + " result=" + value(source.result));
+            }
+            clear();
+        }
+
+        void clear() {
+            sources.clear();
+            listedBytes = 0;
+        }
+    }
+
     private static final Object LOCK = new Object();
-    private static final Map<String, Source> SOURCES = new LinkedHashMap<>();
-    private static int listedBytes;
+    /** Nothing proves who sent these. */
+    private static final Refused UNPROVEN = new Refused();
+    private static final Refused SIGNED = new Refused();
     private static long lastFailureReport;
     private static boolean failureReported;
     private static volatile Logger failureLog;
@@ -78,32 +127,38 @@ public final class AuditLogger {
     static void start(Logger logger) {
         synchronized (LOCK) {
             failureLog = logger;
-            SOURCES.clear();
-            listedBytes = 0;
+            UNPROVEN.clear();
+            SIGNED.clear();
             failureReported = false;
         }
     }
 
-    /** One finished request of the authenticated token {@code tokenId}. */
+    /**
+     * One finished request of the authenticated token {@code tokenId}.
+     *
+     * @param params  what the client sent
+     * @param outcome what came of it: fields of the entry, so {@code params} can't imitate them
+     */
     public static void logRequest(Path configDir, String endpoint, String method, String remoteIp, String tokenId,
-                                  Map<String, String> params, String result) {
+                                  Map<String, String> params, Map<String, String> outcome, String result) {
         if (endpoint == null || endpoint.isBlank()) return;
+        int max = Math.max(MIN_VALUE, Math.min(MAX_VALUE, MAX_PARAMS / Math.max(1, params.size())));
         Map<String, String> safe = new LinkedHashMap<>();
-        if (params != null) {
-            for (Map.Entry<String, String> e : params.entrySet()) {
-                if (safe.size() >= MAX_PARAMS) {
-                    safe.put("...", (params.size() - MAX_PARAMS) + " more");
-                    break;
-                }
-                if (e.getKey() != null) safe.put(shorten(e.getKey()), shorten(redact(e.getValue(), e.getKey())));
-            }
-        }
-        write(configDir, line(endpoint, method, remoteIp, tokenId, null, safe, result));
+        params.forEach((name, value) -> safe.put(shorten(name, max), shorten(redact(value, name), max)));
+        write(configDir, line(endpoint, method, remoteIp, tokenId, null, safe, outcome, result));
     }
 
     /** A command about to run, in full. */
     public static void logRun(Path configDir, String endpoint, String method, String remoteIp, String tokenId, String command, String result) {
-        write(configDir, line(endpoint, method, remoteIp, tokenId, null, Map.of("command", redactCommand(command)), result));
+        write(configDir, line(endpoint, method, remoteIp, tokenId, null, Map.of("command", redactCommand(command)), Map.of(), result));
+    }
+
+    /** A request that {@code tokenId} signed, but that was refused for {@code reason}. */
+    public static void logRefused(Path configDir, String endpoint, String method, String remoteIp, String tokenId, String reason) {
+        String entry = line(brief(endpoint), brief(method), remoteIp, tokenId, null, Map.of(), Map.of(), reason);
+        synchronized (LOCK) {
+            SIGNED.add(configDir, remoteIp, tokenId, reason, entry, reason.equals("rate_limited") ? 1 : LISTED_PER_SOURCE);
+        }
     }
 
     /** A request refused before authentication (address filter, rate limit); one is listed per minute and client. */
@@ -122,53 +177,38 @@ public final class AuditLogger {
     }
 
     private static void logLimited(Path configDir, String endpoint, String method, String remoteIp, String claimedId, String result, int maxListed) {
-        String entry = line(endpoint == null ? "unknown" : brief(endpoint), brief(method), remoteIp, null, brief(claimedId), Map.of(), result);
-        String client = IpMatcher.client(remoteIp);
+        String entry = line(endpoint == null ? "unknown" : brief(endpoint), brief(method), remoteIp, null, brief(claimedId), Map.of(), Map.of(), result);
         synchronized (LOCK) {
-            if (!SOURCES.containsKey(client + ' ' + result) && SOURCES.size() >= MAX_SOURCES) client = "other";
-            Source source = SOURCES.get(client + ' ' + result);
-            if (source == null) {
-                source = new Source(configDir, client, result);
-                SOURCES.put(client + ' ' + result, source);
-            }
-            if (source.listed >= maxListed || listedBytes + entry.length() > LISTED_BYTES_PER_MINUTE) {
-                source.unlisted++;
-                return;
-            }
-            source.listed++;
-            listedBytes += entry.length();
-            write(configDir, entry);
+            UNPROVEN.add(configDir, remoteIp, null, result, entry, maxListed);
         }
     }
 
     /** Called every minute and when the bridge stops: writes how many requests were not listed, and starts over. */
     static void endMinute() {
         synchronized (LOCK) {
-            for (Source source : SOURCES.values()) {
-                if (source.unlisted == 0L) continue;
-                write(source.configDir, DateTimeFormatter.ISO_INSTANT.format(Instant.now()) + " remote_ip=" + value(source.client)
-                        + " token_id=- unlisted_requests=" + source.unlisted + " result=" + value(source.result));
-            }
-            SOURCES.clear();
-            listedBytes = 0;
+            UNPROVEN.endMinute();
+            SIGNED.endMinute();
         }
     }
 
-    private static String line(String endpoint, String method, String remoteIp, String tokenId, String claimedId, Map<String, String> params, String result) {
+    private static String line(String endpoint, String method, String remoteIp, String tokenId, String claimedId, Map<String, String> params,
+                               Map<String, String> outcome, String result) {
         StringBuilder sb = new StringBuilder(160);
         sb.append(DateTimeFormatter.ISO_INSTANT.format(Instant.now()))
-                .append(" method=").append(value(shorten(method)))
-                .append(" endpoint=").append(value(shorten(endpoint)))
+                .append(" method=").append(value(shorten(method, MAX_VALUE)))
+                .append(" endpoint=").append(value(shorten(endpoint, MAX_VALUE)))
                 .append(" remote_ip=").append(value(remoteIp))
                 .append(" token_id=").append(tokenId == null ? "-" : value(tokenId));
-        if (tokenId == null && claimedId != null && !claimedId.isBlank()) sb.append(" claimed_id=").append(quote(shorten(claimedId)));
+        if (tokenId == null && claimedId != null && !claimedId.isBlank()) sb.append(" claimed_id=").append(quote(shorten(claimedId, MAX_VALUE)));
         sb.append(" params={");
         String separator = "";
         for (Map.Entry<String, String> e : params.entrySet()) {
             sb.append(separator).append(quote(e.getKey())).append(':').append(quote(e.getValue()));
             separator = ",";
         }
-        return sb.append("} result=").append(value(result)).toString();
+        sb.append('}');
+        outcome.forEach((name, value) -> sb.append(' ').append(name).append('=').append(value(value)));
+        return sb.append(" result=").append(value(result)).toString();
     }
 
     private static void write(Path configDir, String line) {
@@ -196,9 +236,9 @@ public final class AuditLogger {
         log.error("API requests are not being audited, cannot write " + file + ": " + e);
     }
 
-    private static String shorten(String value) {
-        if (value == null || value.length() <= MAX_VALUE) return value;
-        return value.substring(0, MAX_VALUE) + "...(" + (value.length() - MAX_VALUE) + " more characters)";
+    private static String shorten(String value, int max) {
+        if (value == null || value.length() <= max) return value;
+        return value.substring(0, max) + "...(" + (value.length() - max) + " more characters)";
     }
 
     /** Like {@link #shorten}, but by the length in the log, where {@link #quote} may need six characters for one. */

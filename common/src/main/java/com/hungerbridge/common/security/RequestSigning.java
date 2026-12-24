@@ -18,6 +18,8 @@ import javax.crypto.spec.SecretKeySpec;
  */
 public final class RequestSigning {
 
+    private static final String HEX = "0123456789ABCDEF";
+
     private RequestSigning() {}
 
     public static String canonicalRequest(String method, String path, String timestamp, String nonce, String body) {
@@ -35,20 +37,30 @@ public final class RequestSigning {
      * @throws IllegalArgumentException an invalid percent escape
      */
     public static String canonicalQuery(String rawQuery) {
-        if (rawQuery == null || rawQuery.isEmpty()) return "";
-        List<String[]> pairs = new java.util.ArrayList<>();
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> p : queryParameters(rawQuery)) {
+            if (!sb.isEmpty()) sb.append('&');
+            sb.append(percentEncode(p.getKey())).append('=').append(percentEncode(p.getValue()));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The decoded parameters of a query in the order of {@link #canonicalQuery}, the one that is
+     * signed: anybody on the way can change the order in which they arrive.
+     *
+     * @throws IllegalArgumentException an invalid percent escape
+     */
+    public static List<Map.Entry<String, String>> queryParameters(String rawQuery) {
+        List<Map.Entry<String, String>> parameters = new java.util.ArrayList<>();
+        if (rawQuery == null) return parameters;
         for (String item : rawQuery.split("&")) {
             if (item.isEmpty()) continue;
             int eq = item.indexOf('=');
-            pairs.add(new String[] {percentDecode(eq < 0 ? item : item.substring(0, eq)), eq < 0 ? "" : percentDecode(item.substring(eq + 1))});
+            parameters.add(Map.entry(percentDecode(eq < 0 ? item : item.substring(0, eq)), eq < 0 ? "" : percentDecode(item.substring(eq + 1))));
         }
-        pairs.sort(java.util.Comparator.<String[], String>comparing(p -> p[0]).thenComparing(p -> p[1]));
-        StringBuilder sb = new StringBuilder();
-        for (String[] p : pairs) {
-            if (!sb.isEmpty()) sb.append('&');
-            sb.append(percentEncode(p[0])).append('=').append(percentEncode(p[1]));
-        }
-        return sb.toString();
+        parameters.sort(Map.Entry.<String, String>comparingByKey().thenComparing(Map.Entry.comparingByValue()));
+        return parameters;
     }
 
     private static String percentDecode(String s) {
@@ -60,7 +72,7 @@ public final class RequestSigning {
         for (byte b : s.getBytes(StandardCharsets.UTF_8)) {
             char c = (char) (b & 0xff);
             if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~') sb.append(c);
-            else sb.append(String.format("%%%02X", (int) c));
+            else sb.append('%').append(HEX.charAt(c >> 4)).append(HEX.charAt(c & 0xf));
         }
         return sb.toString();
     }

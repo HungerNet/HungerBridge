@@ -27,7 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Player management on Paper, Purpur and Folia, with the results of the vanilla commands. The
@@ -51,32 +51,29 @@ final class PaperPlayers implements PlayerManager {
     }
 
     /** In the server's working directory, on every server type. */
-    private static UserCache userCache() {
+    private static List<PlayerId> userCache() {
         return UserCache.read(Path.of("usercache.json"));
     }
 
     /** Safe on any thread: the view of online players is a concurrent one. */
     private static Player online(PlayerQuery query) {
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (query.matches(id(player))) return player;
-        }
-        return null;
+        return query.among(Bukkit.getOnlinePlayers(), PaperPlayers::id);
     }
 
     private static Player online(UUID uuid) {
         return online(new PlayerQuery(null, uuid));
     }
 
-    private static PlayerId resolve(PlayerQuery query, UserCache cache, boolean allowNew) throws PlayerException {
-        Player player = online(query);
-        if (player != null) return id(player);
-        List<PlayerId> listed = new ArrayList<>();
+    private static PlayerId resolve(PlayerQuery query, List<PlayerId> cached, boolean allowNew) throws PlayerException {
+        List<PlayerId> known = new ArrayList<>();
+        for (Player player : Bukkit.getOnlinePlayers()) known.add(id(player));
+        known.addAll(cached);
         for (BanEntry<PlayerProfile> entry : bans().<BanEntry<PlayerProfile>>getEntries()) {
             PlayerProfile profile = entry.getBanTarget();
-            if (profile != null && profile.getId() != null) listed.add(new PlayerId(profile.getName(), profile.getId()));
+            if (profile != null && profile.getId() != null) known.add(new PlayerId(profile.getName(), profile.getId()));
         }
-        listed.addAll(whitelisted());
-        return query.resolve(cache, listed, allowNew, offlineMode());
+        known.addAll(whitelisted());
+        return query.resolve(known, allowNew, offlineMode());
     }
 
     /** False behind a proxy that authenticates players, although the server itself doesn't. */
@@ -106,11 +103,11 @@ final class PaperPlayers implements PlayerManager {
         scheduler.runForPlayer(player, () -> player.kick(text, cause), () -> {});
     }
 
-    /** What Minecraft does after the whitelist got shorter or was turned on. */
+    /** What the server does after the whitelist got shorter or was turned on. Operators may stay, as they may join. */
     private void disconnectUnlisted() {
         if (!Bukkit.hasWhitelist() || !Bukkit.isWhitelistEnforced()) return;
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (!player.isWhitelisted()) {
+            if (!player.isWhitelisted() && !player.isOp()) {
                 disconnect(player, Component.translatable("multiplayer.disconnect.not_whitelisted"), PlayerKickEvent.Cause.WHITELIST);
             }
         }
@@ -120,9 +117,9 @@ final class PaperPlayers implements PlayerManager {
 
     @Override
     public PlayerInfo info(PlayerQuery query) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         PlayerInfo stored = global(() -> {
-            PlayerId id = resolve(query, cache, false);
+            PlayerId id = resolve(query, cached, false);
             OfflinePlayer player = Bukkit.getOfflinePlayer(id.uuid());
             BanEntry<PlayerProfile> entry = bans().getBanEntry(profile(id));
             PlayerInfo.Ban ban = entry == null ? null
@@ -152,28 +149,30 @@ final class PaperPlayers implements PlayerManager {
         return world.getName();
     }
 
-    /** Runs {@code work} on an online player. */
-    private Change forOnline(PlayerQuery query, Consumer<Player> work) throws PlayerException, ServerTimeoutException {
-        Player player = online(query);
+    /** Runs {@code work} on an online player; it returns whether that changed anything. */
+    private Change forOnline(PlayerQuery query, Predicate<Player> work) throws PlayerException, ServerTimeoutException {
         PlayerException gone = PlayerException.notOnline(query);
-        if (player == null) throw gone;
-        return PlayerManager.await(scheduler.submitForPlayer(player, () -> {
-            work.accept(player);
-            return new Change(id(player), true);
-        }, gone));
+        Player match = online(query);
+        if (match != null && query.isUnsure(id(match), offlineMode())) {
+            List<PlayerId> cached = userCache();
+            match = online(global(() -> resolve(query, cached, false)).uuid());
+        }
+        if (match == null) throw gone;
+        Player player = match;
+        return PlayerManager.await(scheduler.submitForPlayer(player, () -> new Change(id(player), work.test(player)), gone));
     }
 
     @Override
     public Change kick(PlayerQuery query, String reason) throws PlayerException, ServerTimeoutException {
         Component text = reason == null ? Component.translatable("multiplayer.disconnect.kicked") : Component.text(reason);
-        return forOnline(query, player -> player.kick(text, PlayerKickEvent.Cause.KICK_COMMAND));
+        return forOnline(query, player -> PaperEventListener.kick(player, text));
     }
 
     @Override
     public Change ban(PlayerQuery query, String reason, long expires) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return global(() -> {
-            PlayerId player = resolve(query, cache, true);
+            PlayerId player = resolve(query, cached, true);
             PlayerProfile profile = profile(player);
             BanEntry<PlayerProfile> existing = bans().getBanEntry(profile);
             if (existing == null) bans().addBan(profile, reason, expires == 0L ? null : new Date(expires * 1000L), BAN_SOURCE);
@@ -185,9 +184,9 @@ final class PaperPlayers implements PlayerManager {
 
     @Override
     public Change pardon(PlayerQuery query) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return global(() -> {
-            PlayerId player = resolve(query, cache, true);
+            PlayerId player = resolve(query, cached, true);
             PlayerProfile profile = profile(player);
             boolean banned = bans().getBanEntry(profile) != null;
             if (banned) bans().pardon(profile);
@@ -206,9 +205,9 @@ final class PaperPlayers implements PlayerManager {
 
     @Override
     public Change whitelist(PlayerQuery query, boolean listed) throws PlayerException, ServerTimeoutException {
-        UserCache cache = userCache();
+        List<PlayerId> cached = userCache();
         return global(() -> {
-            PlayerId player = resolve(query, cache, true);
+            PlayerId player = resolve(query, cached, true);
             OfflinePlayer entry = offlinePlayer(player);
             boolean changed = entry.isWhitelisted() != listed;
             if (changed) {
@@ -248,6 +247,9 @@ final class PaperPlayers implements PlayerManager {
 
     @Override
     public Change message(PlayerQuery query, String text) throws PlayerException, ServerTimeoutException {
-        return forOnline(query, player -> player.sendMessage(Component.text(text)));
+        return forOnline(query, player -> {
+            player.sendMessage(Component.text(text));
+            return true;
+        });
     }
 }

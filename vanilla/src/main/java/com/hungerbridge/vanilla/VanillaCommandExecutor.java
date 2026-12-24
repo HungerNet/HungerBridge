@@ -48,10 +48,20 @@ public final class VanillaCommandExecutor implements CommandExecutor {
         return submit(work).awaitOr(fallback, METRIC_TIMEOUT_MS);
     }
 
-    /** Runs at once when already on the server thread. */
     private <T> ServerTask<T> submit(Callable<T> work) {
+        return submit(server, work);
+    }
+
+    /**
+     * On the server thread; at once when already on it. A server that has stopped runs what it is
+     * given on the calling thread, while its own thread still saves the worlds.
+     */
+    static <T> ServerTask<T> submit(MinecraftServer server, Callable<T> work) {
         ServerTask<T> task = new ServerTask<>(work);
-        server.execute(task);
+        server.execute(() -> {
+            if (server.isSameThread()) task.run();
+            else task.refuse();
+        });
         return task;
     }
 

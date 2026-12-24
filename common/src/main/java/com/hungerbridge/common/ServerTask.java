@@ -33,13 +33,18 @@ public final class ServerTask<T> implements Runnable {
         }
     }
 
-    /** The task can't run: the server is stopping, or a player left. */
+    /** The task can't run: a player left. */
     public void fail(Throwable reason) {
         result.completeExceptionally(reason);
     }
 
+    /** The server is stopping and takes no more work, so the task never runs. */
+    public void refuse() {
+        if (decided.compareAndSet(false, true)) result.completeExceptionally(ServerTimeoutException.stopping());
+    }
+
     /**
-     * @throws ServerTimeoutException not finished in time
+     * @throws ServerTimeoutException not finished in time, or {@link #refuse refused}
      * @throws ExecutionException     the work failed
      */
     public T await(long timeoutMs) throws ServerTimeoutException, ExecutionException {
@@ -47,6 +52,9 @@ public final class ServerTask<T> implements Runnable {
             return result.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             throw giveUp(timeoutMs);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof ServerTimeoutException refused) throw refused;
+            throw e;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw giveUp(timeoutMs);

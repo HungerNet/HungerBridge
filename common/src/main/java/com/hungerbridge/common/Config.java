@@ -3,7 +3,10 @@ package com.hungerbridge.common;
 import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
+import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.DuplicateKeyException;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
@@ -55,7 +58,7 @@ public final class Config {
             Path file = configDir.resolve("config.yaml");
             Map<String, Object> main;
             try {
-                main = readYaml(file);
+                main = readMain(file, logger);
             } catch (YAMLException e) {
                 throw new IllegalStateException(file + " is not valid YAML: " + e.getMessage(), e);
             }
@@ -89,7 +92,7 @@ public final class Config {
         TokensConfig newPolicies;
         int newPort;
         try {
-            main = readYaml(configDir.resolve("config.yaml"));
+            main = readMain(configDir.resolve("config.yaml"), logger);
             if (main == null) throw new IOException("config.yaml must be a YAML mapping");
             newPort = port(main, port, configDir.resolve("config.yaml"));
             newSecurity = readSecurity(configDir, logger);
@@ -125,8 +128,30 @@ public final class Config {
     }
 
     private static int port(Map<String, Object> main, int fallback, Path file) {
-        if (main.getOrDefault("port", fallback) instanceof Number port) return port.intValue();
-        throw new IllegalStateException("port must be a number in " + file);
+        if (main.getOrDefault("port", fallback) instanceof Integer port && port >= 0 && port <= 65535) return port;
+        throw new IllegalStateException("port must be a number from 0 to 65535 in " + file + ", got '" + main.get("port") + "'");
+    }
+
+    /**
+     * Without type tags, which nothing here needs, and strict about a key that is there twice:
+     * one of the two would be ignored, and maybe that is the one that was meant.
+     *
+     * @throws DuplicateKeyException when loading such a file
+     */
+    static Yaml yaml() {
+        LoaderOptions options = new LoaderOptions();
+        options.setAllowDuplicateKeys(false);
+        return new Yaml(new SafeConstructor(options));
+    }
+
+    /** config.yaml: a key that is there twice is reported, but doesn't keep the bridge from starting. */
+    private static Map<String, Object> readMain(Path file, Logger logger) throws IOException {
+        try {
+            return readYaml(file, yaml());
+        } catch (DuplicateKeyException e) {
+            if (logger != null) logger.warn(file + ": " + e.getProblem() + " in line " + (e.getProblemMark().getLine() + 1) + ". The last one counts");
+            return readYaml(file, new Yaml(new SafeConstructor(new LoaderOptions())));
+        }
     }
 
     /** @throws IOException the file is missing or invalid, with a message for the server's admin */
@@ -134,7 +159,7 @@ public final class Config {
         Path file = configDir.resolve("security.yaml");
         if (!Files.exists(file)) throw new IOException("security.yaml is missing. A restart creates the default one");
         try {
-            Map<String, Object> yaml = readYaml(file);
+            Map<String, Object> yaml = readYaml(file, yaml());
             if (yaml == null) throw new IOException("security.yaml is empty or not a YAML mapping. Delete it and restart for the default one");
             return SecurityConfig.parse(yaml, logger);
         } catch (YAMLException e) {
@@ -146,10 +171,10 @@ public final class Config {
 
     /** The YAML mapping in {@code file}, {@code null} if the file is missing or not a mapping. */
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> readYaml(Path file) throws IOException {
+    private static Map<String, Object> readYaml(Path file, Yaml yaml) throws IOException {
         if (!Files.exists(file)) return null;
         try (InputStream in = Files.newInputStream(file)) {
-            Object loaded = new Yaml().load(in);
+            Object loaded = yaml.load(in);
             return loaded instanceof Map ? (Map<String, Object>) loaded : null;
         }
     }

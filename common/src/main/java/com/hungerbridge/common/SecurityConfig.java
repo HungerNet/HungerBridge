@@ -66,7 +66,7 @@ public record SecurityConfig(List<String> ips, boolean blacklist, List<String> t
             if (value != 1L && value != 2L) warn(logger, "min-auth-version must be 1 or 2; using 2");
         }
         return new SecurityConfig(ips, blacklist, trustedProxies, header.isEmpty() ? "X-Forwarded-For" : header, skew, minAuthVersion,
-                RateLimits.parse(yaml));
+                RateLimits.parse(yaml, message -> warn(logger, message)));
     }
 
     /** A setting under a mistyped name would be ignored without a trace. */

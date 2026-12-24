@@ -1,7 +1,8 @@
 # HungerBridge security settings. "/hb reload" applies changes.
-# A mistake in "ips", the proxy settings or the name of a setting makes this file
-# invalid: a reload changes nothing then, and after a restart the API refuses
-# every request until the file is fixed and reloaded. The server's log says why.
+# A mistake in "ips", the proxy settings or the name of a setting, or a setting that
+# is there twice, makes this file invalid: a reload changes nothing then, and after a
+# restart the API refuses every request until the file is fixed and reloaded. The
+# server's log says why.
 #
 # skew-seconds:
 #   Maximum difference between a request's timestamp and the server's clock.
@@ -15,7 +16,8 @@
 #
 # rate-limits:
 #   Token buckets per client address, per token, and for /pickup in addition.
-#   burst is the capacity, rps the refill per second. 0 turns a limit off.
+#   burst is the capacity, rps the refill per second. 0 turns a limit off. After a
+#   mistake here the default applies, and the server's log says so.
 #
 # ips:
 #   Which addresses may use the API (CIDR supported, no host names). The default
@@ -29,7 +31,8 @@
 #   Example: trusted-proxies: [127.0.0.1, "::1"]
 # client-ip-header:
 #   The header the proxy writes, for example X-Forwarded-For or X-Real-IP. The
-#   proxy must set or append to it itself.
+#   proxy must set or append to it itself. If it has something else than addresses,
+#   the request is refused.
 
 skew-seconds: 300
 min-auth-version: 1
