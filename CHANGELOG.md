@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5-alpha.10: game events and player management
 
 ### Added
 * **Game events**: `GET /server/events` streams joins, leaves, chat, deaths, advancements, server start and

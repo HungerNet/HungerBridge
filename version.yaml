@@ -1,15 +1,21 @@
 run: true
-version: "5-alpha.9"
+version: "5-alpha.10"
 description: |
-  Security fixes. Updating is recommended, especially if the API is behind a reverse proxy or reachable from other machines.
+  Game events and player management.
+
+  New:
+  - Game events: joins, leaves, chat, deaths, advancements, server start and stop, low TPS, and what tokens do (`/server/events`)
+  - Player management: look up, kick, ban, pardon, whitelist and message players without `server.run`
+  - Limits per policy: `allowed-ips`, `rate-limit` and `allowed-commands` in `policies.yaml`
+  - TPS, tick time, players and memory in one request (`/server/status`)
 
   Fixed:
-  - Requests without a valid token could use up the memory of a small server until it stopped responding
-  - A mistake in `security.yaml` could switch the IP filter off, mostly without a message. The API now refuses every request until the file is fixed and `/hb reload` is run
-  - Paper and Purpur: a data pack could use `/hb` to create tokens, if command blocks are enabled
-  - An old request could be accepted a second time after `skew-seconds` was raised
+  - Fabric, NeoForge and Folia: a command that timed out could still run later
+  - A server that hangs was reported as empty or with clear weather
+  - Modded and custom dimensions were missing from the chunk and entity counts
+  - Old pickup links kept working after `/hb token rotate` and `/hb token revoke`
 
   Before updating:
-  - A `security.yaml` created before 4-alpha.70 may have old settings such as `rate_limits` or `skew_seconds`. Rename or remove them, or the API refuses every request
-  - Use IP addresses instead of host names such as `localhost` in `ips.list` and `trusted-proxies`
+  - `policies.yaml` must not have settings that HungerBridge doesn't know. Remove them, or every token is without permissions until the file is fixed. The log names the first one it finds
+  - The new methods need HungerBridgePy 2-dev.4 or newer
   - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md
