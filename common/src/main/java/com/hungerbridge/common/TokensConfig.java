@@ -89,6 +89,11 @@ public final class TokensConfig {
             } else if (raw.get("permissions") != null && logger != null) {
                 logger.warn("policies.yaml: 'permissions' of policy '" + policy.id + "' is not a list, so it grants nothing");
             }
+            if (logger != null && policy.permissions.contains("server.*") && !policy.permissions.contains("*")
+                    && Permissions.EXPLICIT_ONLY.stream().noneMatch(policy.permissions::contains)) {
+                logger.info("policies.yaml: 'server.*' of policy '" + policy.id + "' does not include "
+                        + String.join(" and ", new TreeSet<>(Permissions.EXPLICIT_ONLY)) + "; add them by name if its tokens need them");
+            }
             config.policies.put(policy.id, policy);
         }
         return config;

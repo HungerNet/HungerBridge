@@ -50,6 +50,11 @@ public final class RequestState {
         remoteIp = ip;
     }
 
+    /** The passkey of a pickup proves what a signature would: the audit log names the token. */
+    public void setPickedUp(String pickedUpTokenId) {
+        tokenId = pickedUpTokenId;
+    }
+
     public JsonObject json() {
         return json;
     }

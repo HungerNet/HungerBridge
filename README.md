@@ -116,14 +116,14 @@ default: localhost only), `trusted-proxies` with `client-ip-header` (see *Remote
 
 `policies.yaml` — named permission sets (see ENDPOINTS.md → *Permission nodes*). Nodes no
 endpoint checks are reported in the log at load time. Only policies in this file exist, and
-`default-expiry` must be a number of seconds. `server.run` is full control of the server.
+`default-expiry` must be a number of seconds. `server.run` is full control of the server; `server.*` includes neither it nor `server.stop`.
 
 `/hb reload` re-reads all three files, or changes nothing if one of them is invalid; `port` and `bind-address` changes need a restart
 (the log says so). Runtime files are created only when missing, edits are never
 overwritten. Secrets live in `storage/` (`master.key`, `tokens.json`, `pickups.json`,
 `sessions.json`, `sessions.journal`, owner-only permissions where supported); audit logs in
-`logs/<date>.audit.log` (every request; requests refused by the IP filter or the rate limit are
-summarized per address and minute).
+`logs/<date>.audit.log` (every request with a valid token, and every pickup; of requests without
+valid credentials the first few per address and minute, then `unlisted_requests=` says how many more).
 
 ## Remote access
 

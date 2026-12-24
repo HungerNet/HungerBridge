@@ -14,7 +14,7 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 | HTTP | `error` | `reason` / notes |
 |---|---|---|
 | 400 | `bad_request` | body is not a JSON object, a field has the wrong type or an invalid value, a required field is missing |
-| 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported` |
+| 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported`, `query_not_signed` |
 | 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`) |
 | 404 | `not_found` | unknown endpoint or pickup |
 | 405 | `method_not_allowed` | `Allow` header names the method |
@@ -54,8 +54,8 @@ string_to_sign = METHOD "\n" path "\n" canonical_query "\n" timestamp "\n" nonce
 `=`, percent-decode both parts (UTF-8, `+` is a literal plus), sort by key, then value (UTF-16
 order), encode everything except `A-Z a-z 0-9 - . _ ~` again with upper-case hex, and join
 as `key=value` with `&`. Example: `?history=50&b=x%20y` → `b=x%20y&history=50`; no query → an
-empty line. Without the header a request uses version 1 (above), whose query string is **not**
-protected. `/server/meta` lists the accepted `auth_versions`; `min-auth-version: 2` in
+empty line. Without the header a request uses version 1 (above). Version 1 does not cover the
+query string, so a version 1 request that has one is refused (`query_not_signed`). `/server/meta` lists the accepted `auth_versions`; `min-auth-version: 2` in
 `security.yaml` refuses version 1.
 
 Checks, in order: per-address rate limit → endpoint and method → credentials present → body →
@@ -81,6 +81,7 @@ client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<h
 `players.list`, `world.tps`, `world.mspt`, `world.time`, `world.weather`, `world.chunks`,
 `world.entities`, `system.uptime`, `system.cpu`, `system.memory`, `system.gc`,
 `system.threads`, `system.network`. Wildcards: `server.*`, `world.*`, `system.*`, `*`.
+`server.*` does not include `server.run` and `server.stop`: only their own name or `*` grants them.
 `/auth/check` needs no node.
 
 ### Rate limits
@@ -183,7 +184,7 @@ and WARN, so they are always shown.
 ### `GET /server/stream` (Server-Sent Events)
 
 Start point: `Last-Event-ID: <epoch>.<seq>` (resume after that event) or, on a first
-connect, `?history=<N>` / `?history=all` (replay the N newest events; default 0). The server
+connect, `?history=<N>` / `?history=all` (replay the N newest events; default 0; needs signature version 2). The server
 keeps the last 1000 events, or fewer when they are large (8 Mi characters in total). A message or
 stack trace longer than 32768 characters is cut, with a note of how much is missing.
 

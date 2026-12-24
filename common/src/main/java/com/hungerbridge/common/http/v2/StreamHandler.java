@@ -8,6 +8,7 @@ import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.security.Permissions;
+import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.stream.LogDistributor;
 import com.hungerbridge.common.stream.LogEvent;
 import com.hungerbridge.common.stream.StreamConnection;
@@ -50,7 +51,8 @@ public final class StreamHandler extends ApiHandler {
 
     @Override
     protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-        LogDistributor.Resume resume = resume(ex.getRequestHeaders().getFirst("Last-Event-ID"), ex.getRequestURI().getRawQuery());
+        LogDistributor.Resume resume = resume(ex.getRequestHeaders().getFirst("Last-Event-ID"),
+                TokenManager.canonicalQuery(ex.getRequestURI().getRawQuery()));
         LogDistributor.Subscription sub;
         try {
             sub = LogDistributor.get().subscribe(resume, HttpUtil.authTokenId(ex));
@@ -62,7 +64,7 @@ public final class StreamHandler extends ApiHandler {
         connection.attachWriter();
         try {
             // The regular audit entry follows when the stream ends, which can be days later.
-            AuditLogger.logRequest(config.getConfigDir(), path(), ex.getRequestMethod(), HttpUtil.remoteIp(ex), HttpUtil.authTokenId(ex), null, null, "stream_opened");
+            AuditLogger.logRequest(config.getConfigDir(), path(), ex.getRequestMethod(), HttpUtil.remoteIp(ex), HttpUtil.authTokenId(ex), null, "stream_opened");
             java.util.function.BooleanSupplier authorized = HttpUtil.stillAuthorized(ex, config, Permissions.SERVER_STREAM);
             ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=UTF-8");
             ex.getResponseHeaders().set("Cache-Control", "no-cache, no-transform");
@@ -120,8 +122,12 @@ public final class StreamHandler extends ApiHandler {
         }
     }
 
-    /** Parses the start point; malformed values are a 400. */
-    static LogDistributor.Resume resume(String lastEventId, String rawQuery) throws HttpUtil.BadRequestException {
+    /**
+     * Parses the start point; malformed values are a 400. {@code query} is the canonical query,
+     * the form the signature covers: the raw one can be rewritten without breaking the signature
+     * ({@code %68istory=5}, or the order of repeated keys).
+     */
+    static LogDistributor.Resume resume(String lastEventId, String query) throws HttpUtil.BadRequestException {
         if (lastEventId != null && !lastEventId.isBlank()) {
             String id = lastEventId.trim();
             int dot = id.lastIndexOf('.');
@@ -133,11 +139,9 @@ public final class StreamHandler extends ApiHandler {
             }
         }
         String history = null;
-        if (rawQuery != null) {
-            for (String param : rawQuery.split("&")) {
-                String[] kv = param.split("=", 2);
-                if (kv.length == 2 && "history".equals(kv[0])) history = kv[1].trim();
-            }
+        for (String param : query.split("&")) {
+            String[] kv = param.split("=", 2);
+            if (kv.length == 2 && "history".equals(kv[0])) history = kv[1];
         }
         if (history == null || history.isEmpty()) return LogDistributor.Resume.history(0);
         if ("all".equals(history)) return LogDistributor.Resume.history(LogDistributor.Resume.ALL);

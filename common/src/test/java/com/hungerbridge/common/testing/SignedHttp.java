@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /**
  * Minimal HMAC-signing HTTP client used by the Java integration tests. Mirrors the
- * HungerBridgePy signing rules (protocol v1).
+ * HungerBridgePy signing rules: signature version 2 for a request with a query string, else 1.
  */
 public final class SignedHttp {
 
@@ -76,6 +76,24 @@ public final class SignedHttp {
         String n = nonce != null ? nonce : UUID.randomUUID().toString().replace("-", "");
         String sts = TokenManager.canonicalRequest(method, path, ts, n, canonicalBody == null ? "" : canonicalBody);
         return new Signed(tokenId, ts, n, TokenManager.hmacHex(key, sts));
+    }
+
+    private Signed signGet(String pathAndQuery) {
+        int q = pathAndQuery.indexOf('?');
+        if (q < 0) return sign("GET", pathAndQuery, "");
+        String ts = Long.toString(Instant.now().getEpochSecond());
+        String nonce = UUID.randomUUID().toString().replace("-", "");
+        String sts = "GET\n" + pathAndQuery.substring(0, q) + "\n" + TokenManager.canonicalQuery(pathAndQuery.substring(q + 1)) + "\n" + ts + "\n" + nonce + "\n";
+        return new Signed(tokenId, ts, nonce, TokenManager.hmacHex(key, sts));
+    }
+
+    /** A request builder for {@code pathAndQuery} signed with version 2 if it has a query string. */
+    public HttpRequest.Builder signedGet(String pathAndQuery) {
+        Signed s = signGet(pathAndQuery);
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + pathAndQuery))
+                .header("X-Auth-Id", s.tokenId).header("X-Auth-Timestamp", s.timestamp)
+                .header("X-Auth-Nonce", s.nonce).header("X-Auth-Signature", s.signature).GET();
+        return pathAndQuery.indexOf('?') < 0 ? b : b.header("X-Auth-Version", "2");
     }
 
     public Signed sign(String method, String path, String canonicalBody) {

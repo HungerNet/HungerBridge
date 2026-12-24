@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Security
+* **`server.*` included full control of the server.** Unlike `world.*` and `system.*`, which only read,
+  it also granted `server.run` and `server.stop`. Only their own name or `*` grants them now.
+* **An unsigned query string was acted on.** Signature version 1 does not cover it, so someone on the
+  network path could change `?history=` of a log stream. A version 1 request with a query string is
+  refused now (401 `query_not_signed`), whatever `min-auth-version` says.
+* With signature version 2, the log stream read `history` from the query as it was sent, not as it was
+  signed. Rewriting it as `%68istory` passed the signature check and dropped the parameter.
+* **Anyone who could reach the API could switch off part of the audit log.** All requests without a valid
+  token shared 20 MiB a day, which one address could use up in under four minutes. Nothing further was
+  logged until midnight UTC, not even someone redeeming a pickup link for a token's secret. There is no
+  daily limit any more: each minute lists a few such requests per address and says how many more there
+  were (`unlisted_requests=`). Pickups are always logged, with the token's id.
+
+### Changed
+* The audit log no longer keeps the query string of requests without valid credentials.
+* Policies with `server.*` whose tokens run commands or stop the server need `server.run` or `server.stop`
+  as well. The log says so when such a policy is loaded.
+* `?history=` of `/server/stream` needs signature version 2, and so a HungerBridgePy release that signs
+  it. Everything else works with existing clients.
+
 ## 5-alpha.7: security hardening
 
 Fixes from a security audit of the whole code base. **Read "Changed" before updating.**

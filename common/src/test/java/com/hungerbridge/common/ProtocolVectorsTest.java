@@ -61,6 +61,19 @@ public final class ProtocolVectorsTest {
     }
 
     @Test
+    public void querySignaturesMatchPythonClient() throws Exception {
+        byte[] key = SignedHttp.hex(vectors().getAsJsonObject("signatures").get("secret_hex").getAsString());
+        for (JsonElement el : vectors().getAsJsonObject("query_signatures").getAsJsonArray("cases")) {
+            JsonObject c = el.getAsJsonObject();
+            String name = c.get("name").getAsString();
+            String query = TokenManager.canonicalQuery(c.get("query").getAsString());
+            assertEquals(c.get("canonical_query").getAsString(), query, name);
+            assertEquals(query, TokenManager.canonicalQuery(query), name + " (fixed point)");
+            assertEquals(c.get("signature").getAsString(), TokenManager.hmacHex(key, c.get("string_to_sign").getAsString()), name);
+        }
+    }
+
+    @Test
     public void nonBmpCharactersSurviveTheWire() {
         // Regression: the client used to send "\\u1f600" for U+1F600, which Java decodes as
         // U+1F60 followed by '0'. The surrogate-pair form must decode to the original text.

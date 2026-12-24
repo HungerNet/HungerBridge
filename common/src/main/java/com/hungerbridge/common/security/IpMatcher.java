@@ -22,6 +22,20 @@ public final class IpMatcher {
         }
     }
 
+    /** What one client controls: an IPv4 address or an IPv6 /64, or {@code unknown} if {@code ip} is no address. */
+    public static String client(String ip) {
+        if (!isAddress(ip)) return "unknown";
+        try {
+            InetAddress address = InetAddress.getByName(ip);
+            byte[] bytes = address.getAddress();
+            if (bytes.length != 16) return address.getHostAddress();
+            java.util.Arrays.fill(bytes, 8, 16, (byte) 0);
+            return InetAddress.getByAddress(bytes).getHostAddress() + "/64";
+        } catch (java.net.UnknownHostException e) {
+            return "unknown";
+        }
+    }
+
     public static boolean matchesAny(java.util.List<String> patterns, String ip) {
         for (String pattern : patterns) {
             if (matches(pattern, ip)) return true;

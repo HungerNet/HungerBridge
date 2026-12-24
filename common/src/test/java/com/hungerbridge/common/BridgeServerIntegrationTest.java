@@ -323,6 +323,34 @@ public final class BridgeServerIntegrationTest {
     }
 
     @Test
+    public void historyIsReadFromTheSignedFormOfTheQuery() throws Exception {
+        // Regression: %68istory has the same signature as history, but was ignored.
+        startDefault();
+        SignedHttp admin = token("admin-escaped", "admin");
+        LogDistributor.get().publish(1L, "INFO", "t", "Test", "replayed", null);
+        try (SseReader sse = SseReader.open(admin, "/server/stream?%68istory=1", null)) {
+            assertEquals("replayed", sse.next().data.get("message").getAsString());
+            assertEquals(1, sse.next().data.get("replayed").getAsInt());
+        }
+    }
+
+    @Test
+    public void theServerWildcardDoesNotGrantFullControl() throws Exception {
+        start(null, "policies:\n  - id: wild\n    permissions: [\"server.*\"]\n  - id: runner\n    permissions: [\"server.*\", \"server.run\"]\n");
+        SignedHttp wild = token("wild", "wild");
+        assertEquals(200, wild.get("/ping").status);
+        assertEquals(200, wild.post("/server/log", "{\"message\":\"x\"}").status);
+        assertEquals(403, wild.post("/server/run", "{\"command\":\"list\"}").status);
+        assertEquals(403, wild.post("/server/stop", "{}").status);
+        SignedHttp runner = token("runner", "runner");
+        assertEquals(200, runner.post("/server/run", "{\"command\":\"list\"}").status);
+        assertEquals(403, runner.post("/server/stop", "{}").status);
+        assertFalse(stopRequested.get());
+        // The administrator is told once per policy that relied on it.
+        assertEquals(1, logged.stream().filter(l -> l.contains("does not include server.run and server.stop")).count(), logged.toString());
+    }
+
+    @Test
     public void streamResumesAfterTheLastEventId() throws Exception {
         startDefault();
         SignedHttp admin = token("admin-resume", "admin");
@@ -364,10 +392,7 @@ public final class BridgeServerIntegrationTest {
     }
 
     private int rawStream(SignedHttp http, String pathAndQuery, String lastEventId) throws Exception {
-        SignedHttp.Signed s = http.sign("GET", pathAndQuery.split("\\?", 2)[0], "");
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(http.base() + pathAndQuery))
-                .header("X-Auth-Id", s.tokenId).header("X-Auth-Timestamp", s.timestamp)
-                .header("X-Auth-Nonce", s.nonce).header("X-Auth-Signature", s.signature).GET();
+        HttpRequest.Builder b = http.signedGet(pathAndQuery);
         if (lastEventId != null) b.header("Last-Event-ID", lastEventId);
         return http.client().send(b.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
     }
@@ -454,12 +479,7 @@ public final class BridgeServerIntegrationTest {
         }
 
         static SseReader open(SignedHttp http, String pathAndQuery, String lastEventId) throws Exception {
-            String path = pathAndQuery.split("\\?", 2)[0];
-            SignedHttp.Signed s = http.sign("GET", path, "");
-            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(http.base() + pathAndQuery))
-                    .header("X-Auth-Id", s.tokenId).header("X-Auth-Timestamp", s.timestamp)
-                    .header("X-Auth-Nonce", s.nonce).header("X-Auth-Signature", s.signature)
-                    .timeout(Duration.ofSeconds(30)).GET();
+            HttpRequest.Builder b = http.signedGet(pathAndQuery).timeout(Duration.ofSeconds(30));
             if (lastEventId != null) b.header("Last-Event-ID", lastEventId);
             HttpResponse<InputStream> resp = http.client().sendAsync(b.build(), HttpResponse.BodyHandlers.ofInputStream()).get(5, TimeUnit.SECONDS);
             assertEquals(200, resp.statusCode());

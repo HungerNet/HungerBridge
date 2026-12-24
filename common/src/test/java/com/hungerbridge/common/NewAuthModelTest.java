@@ -21,6 +21,11 @@ public final class NewAuthModelTest {
         byte[] secret = TokenManager.deriveSecret(master, salt, "root");
         assertEquals(32, secret.length);
         assertTrue(TokenManager.permissionMatches("server.log", List.of("server.*")));
+        for (String node : List.of("server.run", "server.stop")) {
+            assertFalse(TokenManager.permissionMatches(node, List.of("server.*", "world.*")), node);
+            assertTrue(TokenManager.permissionMatches(node, List.of("server.*", node)), node);
+            assertTrue(TokenManager.permissionMatches(node, List.of("*")), node);
+        }
         assertTrue(TokenManager.permissionMatches("world.tps", List.of("world.*")));
         assertTrue(TokenManager.permissionMatches("ping", List.of("*")));
         assertFalse(TokenManager.permissionMatches("admin.config.set", List.of("server.*")));

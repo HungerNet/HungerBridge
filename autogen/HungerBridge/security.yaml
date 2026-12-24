@@ -5,9 +5,10 @@
 #   Default 300 seconds (5 minutes).
 #
 # min-auth-version:
-#   1 accepts all clients. 2 only accepts requests whose signature also covers
-#   the query string (see ENDPOINTS.md). HungerBridgePy 2.x still signs with
-#   version 1.
+#   Oldest accepted signature version (see ENDPOINTS.md). Version 1 does not
+#   cover the query string, so a version 1 request that has one is refused.
+#   2 refuses version 1 altogether; HungerBridgePy 2.x still uses it for
+#   requests without a query string.
 #
 # rate-limits:
 #   Token buckets per client address, per token, and for /pickup in addition.

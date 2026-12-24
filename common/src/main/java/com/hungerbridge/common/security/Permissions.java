@@ -6,7 +6,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Permission nodes checked by the HTTP API. Wildcards: {@code server.*}, {@code world.*}, {@code system.*}, {@code *}. */
+/**
+ * Permission nodes checked by the HTTP API. Wildcards: {@code server.*}, {@code world.*}, {@code system.*}, {@code *}.
+ * {@code server.*} does not include {@link #EXPLICIT_ONLY}.
+ */
 public final class Permissions {
 
     public static final String SERVER_PING = "server.ping";
@@ -35,6 +38,12 @@ public final class Permissions {
             PLAYERS_LIST,
             WORLD_TPS, WORLD_MSPT, WORLD_TIME, WORLD_WEATHER, WORLD_CHUNKS, WORLD_ENTITIES,
             SYSTEM_UPTIME, SYSTEM_CPU, SYSTEM_MEMORY, SYSTEM_GC, SYSTEM_THREADS, SYSTEM_NETWORK);
+
+    /**
+     * Nodes that control the whole server. Only their own name or {@code *} grants them, so that
+     * nobody hands out full control by writing {@code server.*} next to {@code world.*}.
+     */
+    public static final Set<String> EXPLICIT_ONLY = Set.of(SERVER_RUN, SERVER_STOP);
 
     /** Trimmed, de-duplicated nodes in their original order. */
     public static List<String> normalize(Collection<String> granted) {

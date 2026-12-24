@@ -1,6 +1,7 @@
 package com.hungerbridge.common;
 
 import com.hungerbridge.common.log.MessageNormalizer;
+import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.security.TokenManager.VerifyResult;
 import com.hungerbridge.common.stream.LogDistributor;
@@ -263,6 +264,12 @@ public final class SecurityHardeningTest {
             assertTrue(v2("/ping", "", "3").contains("auth_version_unsupported"));
             String v1 = v2("/ping", null, null);
             assertTrue(min == 1 ? v1.startsWith("HTTP/1.1 200") : v1.contains("auth_version_too_old"), v1);
+            // Version 1 can't protect a query, so it must not have one.
+            for (String version : new String[] {null, "1"}) {
+                String unsigned = v2("/ping?x=1", null, version);
+                assertTrue(unsigned.contains(min == 1 ? "query_not_signed" : "auth_version_too_old"), unsigned);
+                assertTrue(unsigned.startsWith("HTTP/1.1 401"), unsigned);
+            }
         }
     }
 
@@ -380,6 +387,70 @@ public final class SecurityHardeningTest {
         String huge = "x".repeat(50_000);
         raw("127.0.0.1", get("/ping?q=" + huge, "X-Auth-Id: " + huge), 5000);
         assertTrue(audit().length() < 3000, "values are cut: " + audit().length());
+    }
+
+    /** Every request without valid credentials is either listed or counted in {@code unlisted_requests}. */
+    private void allAccountedFor(long requests) throws Exception {
+        eventually(() -> { // an entry is written just after its response
+            AuditLogger.endMinute();
+            return unauthenticatedInAudit() == requests;
+        }, "audit entries for all " + requests + " requests");
+    }
+
+    private long unauthenticatedInAudit() throws Exception {
+        return audit().lines().filter(l -> l.contains(" token_id=- ")).mapToLong(l -> {
+            var unlisted = java.util.regex.Pattern.compile(" unlisted_requests=(\\d+) ").matcher(l);
+            return unlisted.find() ? Long.parseLong(unlisted.group(1)) : 1L;
+        }).sum();
+    }
+
+    @Test
+    public void unauthenticatedRequestsCannotSilenceTheAuditLog() throws Exception {
+        // Regression: they shared 20 MiB a day. Whoever used that up went unnoticed until midnight UTC.
+        start(LIMITS, POLICIES);
+        String junk = "/server/run?" + "a=%22&".repeat(500);
+        for (int i = 0; i < 300; i++) raw("127.0.0.1", get(junk, "X-Auth-Id: " + "\"".repeat(4000)), 5000);
+        AuditLogger.endMinute();
+        long flooded = audit().length();
+        assertTrue(flooded < 5000, "bounded: " + flooded);
+        assertTrue(audit().lines().anyMatch(l -> l.matches("\\S+Z remote_ip=127\\.0\\.0\\.1 token_id=- unlisted_requests=29\\d result=failure:405")), audit());
+
+        raw("127.0.0.1", get("/after-the-flood"), 5000);
+        eventually(() -> audit().contains("endpoint=/after-the-flood"), "the next minute lists requests again");
+        allAccountedFor(301);
+    }
+
+    @Test
+    public void manyAddressesCannotHideEachOther() throws Exception {
+        start(LIMITS, POLICIES);
+        for (int i = 1; i <= 120; i++) for (int j = 0; j < 2; j++) raw("127.0.1." + i, get("/ping"), 5000);
+        allAccountedFor(240);
+        String log = audit();
+        assertTrue(log.contains(" remote_ip=127.0.1.1 token_id=- unlisted_requests=1 result=ip_not_allowed"), log);
+        assertTrue(log.contains(" remote_ip=other token_id=- unlisted_requests="), log);
+        assertTrue(log.length() < 16_000, "bounded: " + log.length());
+    }
+
+    @Test
+    public void aPickupIsAlwaysAudited() throws Exception {
+        // Regression: it counted as unauthenticated, so a flood hid who redeemed a leaked link.
+        start(LIMITS, POLICIES);
+        TokenManager.IssueResult r = tm.issueTokenWithPickup("leaked", 0L, null, 300);
+        for (int i = 0; i < 120; i++) raw("127.0.0.1", get("/pickup/" + i + "?passkey=x"), 5000);
+        assertTrue(raw("127.0.0.1", get("/pickup/" + r.pickupId + "?passkey=" + r.passkey), 5000).contains("token_secret"));
+        eventually(() -> audit().lines().anyMatch(l -> l.contains("endpoint=/pickup/" + r.pickupId) && l.contains(" token_id=leaked ") && l.endsWith("result=success")),
+                "audited with its token");
+        assertFalse(audit().contains(r.passkey));
+    }
+
+    @Test
+    public void anIpv6NetworkIsOneClient() {
+        assertEquals("192.0.2.1", IpMatcher.client("192.0.2.1"));
+        assertEquals("192.0.2.1", IpMatcher.client("::ffff:192.0.2.1"));
+        assertEquals("2001:db8:0:1:0:0:0:0/64", IpMatcher.client("2001:db8:0:1::1"));
+        assertEquals(IpMatcher.client("2001:db8:0:1::1"), IpMatcher.client("2001:db8:0:1:ffff::2"));
+        assertNotEquals(IpMatcher.client("2001:db8:0:1::1"), IpMatcher.client("2001:db8:0:2::1"));
+        assertEquals("unknown", IpMatcher.client("example.com"));
     }
 
     // --- streams and log ----------------------------------------------------------------

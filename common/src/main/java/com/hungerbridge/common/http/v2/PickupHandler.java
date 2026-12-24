@@ -3,6 +3,7 @@ package com.hungerbridge.common.http.v2;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.http.RequestState;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -67,6 +68,7 @@ public final class PickupHandler implements HttpHandler {
                 HttpUtil.error(ex, 404, "not_found", "Pickup not found, expired, or invalid passkey", config);
                 return;
             }
+            RequestState.of(ex).setPickedUp(pr.tokenId);
             ex.getResponseHeaders().set("Cache-Control", "no-store");
             HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "token_id", pr.tokenId, "token_secret", pr.secret));
         } catch (RuntimeException e) {

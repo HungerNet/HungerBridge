@@ -134,8 +134,9 @@ public final class TokenManager {
         for (String permission : permissions) {
             if (permission == null || permission.isBlank()) continue;
             if ("*".equals(permission)) return true;
-            if (permission.endsWith(".*") && node.startsWith(permission.substring(0, permission.length() - 1))) return true;
             if (permission.equals(node)) return true;
+            if (permission.endsWith(".*") && !Permissions.EXPLICIT_ONLY.contains(node)
+                    && node.startsWith(permission.substring(0, permission.length() - 1))) return true;
         }
         return false;
     }

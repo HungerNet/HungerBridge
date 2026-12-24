@@ -8,7 +8,7 @@ host, and some gaps matter once they do:
 
 | # | Gap | Risk if exposed | Fix | Effort |
 |---|---|---|---|---|
-| 1 | The query string isn't covered by the signature | A man-in-the-middle can alter parameters such as `?history=` (and future ones like `?player=`) without breaking the signature | **Server side resolved in 5-alpha.7** (§1): signature version 2; HungerBridgePy does not use it yet | M |
+| 1 | The query string isn't covered by the signature | A man-in-the-middle can alter parameters such as `?history=` (and future ones like `?player=`) without breaking the signature | **Resolved** (§1): signature version 2 since 5-alpha.7; a version 1 request with a query string is refused | M |
 | 2 | Plain HTTP | Command output, logs and pickup secrets travel in cleartext; a passive observer can read everything except token secrets | **Resolved in 5-alpha.7**: README *Remote access* and trusted-proxy handling. Optional built-in HTTPS (later) | S (doc) + M (built-in) |
 | 3 | Tokens work from any allowed IP; rate limits are global | A leaked token works from anywhere the IP filter allows; one noisy integration starves others | Per-policy `allowed-ips` and per-policy rate limits | S–M |
 | 4 | `show_console=false` did nothing | Silent bot commands spammed the console | **Resolved in 5-alpha.1**: native feedback capture (§4) | — |
@@ -16,7 +16,8 @@ host, and some gaps matter once they do:
 **Decisions needed**
 - [x] §1: the window for accepting v1 signatures after v2 ships. As recommended: accept
       both indefinitely, with a `security.yaml` switch `min-auth-version: 1|2` that
-      defaults to 1.
+      defaults to 1. A version 1 request must not have a query string, so version 1 leaves
+      nothing unsigned that the server acts on.
 - [ ] §2: is built-in HTTPS wanted at all, or is "use a reverse proxy" the official
       answer? Recommendation: proxy docs now; built-in only if users ask.
 - [ ] §4: should silent commands also stay out of `logs/latest.log`? Recommendation: no.
@@ -73,7 +74,7 @@ METHOD \n path \n timestamp \n nonce \n canonical_body                          
   and a value containing `=`.
 - **Integration:**
   - a v2 request with a tampered query → 401;
-  - a v1 request is still accepted;
+  - a v1 request is still accepted, but not with a query → 401 `query_not_signed`;
   - with `min-auth-version: 2`, a v1 request → 401 `auth_version_too_old`.
 
 ---

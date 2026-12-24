@@ -31,6 +31,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -72,6 +74,7 @@ public final class BridgeServer {
 
     private HttpServer server;
     private ThreadPoolExecutor pool;
+    private ScheduledExecutorService auditTimer;
 
     public BridgeServer(Path configDir, Config config, Logger logger, CommandExecutor executor) {
         this(configDir, config, logger, executor, null);
@@ -137,6 +140,12 @@ public final class BridgeServer {
             context.getFilters().add(new AuditFilter(config));
         }
 
+        auditTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "HungerBridge-Audit");
+            t.setDaemon(true);
+            return t;
+        });
+        auditTimer.scheduleAtFixedRate(AuditLogger::endMinute, 1, 1, TimeUnit.MINUTES);
         server.start();
         if (logger != null) {
             logger.info("HTTP API listening on " + bindAddress + ":" + getPort() + " (protocol v" + PROTOCOL_VERSION + ", " + (routes.size() - 1) + " endpoints)");
@@ -175,6 +184,11 @@ public final class BridgeServer {
         if (pool != null) {
             pool.shutdownNow();
             pool = null;
+        }
+        if (auditTimer != null) {
+            auditTimer.shutdownNow();
+            auditTimer = null;
+            AuditLogger.endMinute();
         }
         try {
             TokenManager tm = config != null ? config.getTokenManager() : null;
@@ -284,14 +298,6 @@ public final class BridgeServer {
             String method = exchange.getRequestMethod();
             String remoteIp = HttpUtil.remoteIp(exchange);
             String claimedId = exchange.getRequestHeaders().getFirst("X-Auth-Id");
-            Map<String, String> params = new LinkedHashMap<>();
-            String query = exchange.getRequestURI().getRawQuery();
-            if (query != null && !query.isBlank()) {
-                for (String pair : query.split("&", 32)) {
-                    String[] kv = pair.split("=", 2);
-                    params.put(kv[0], kv.length > 1 ? kv[1] : "");
-                }
-            }
             String result = "exception";
             try {
                 chain.doFilter(exchange);
@@ -300,15 +306,24 @@ public final class BridgeServer {
                 String tokenId = RequestState.of(exchange).tokenId();
                 if (tokenId == null && exchange.getResponseCode() == 429) {
                     AuditLogger.logRejected(dir, path, method, remoteIp, claimedId, "rate_limited");
+                } else if (tokenId == null) {
+                    AuditLogger.logUnauthenticated(dir, path, method, remoteIp, claimedId, result);
                 } else {
+                    Map<String, String> params = new LinkedHashMap<>();
+                    String query = exchange.getRequestURI().getRawQuery();
+                    if (query != null && !query.isBlank()) {
+                        for (String pair : query.split("&", 32)) {
+                            String[] kv = pair.split("=", 2);
+                            params.put(kv[0], kv.length > 1 ? kv[1] : "");
+                        }
+                    }
                     com.google.gson.JsonObject json = RequestState.of(exchange).json();
-                    // What an unauthenticated client sends proves nothing, so its body isn't kept.
-                    if (json != null && tokenId != null) {
+                    if (json != null) {
                         for (var entry : json.entrySet()) {
                             params.put(entry.getKey(), entry.getValue().isJsonPrimitive() ? entry.getValue().getAsString() : entry.getValue().toString());
                         }
                     }
-                    AuditLogger.logRequest(dir, path, method, remoteIp, tokenId, claimedId, params, result);
+                    AuditLogger.logRequest(dir, path, method, remoteIp, tokenId, params, result);
                 }
             }
         }

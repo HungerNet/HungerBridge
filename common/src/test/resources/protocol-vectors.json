@@ -152,5 +152,81 @@
         "signature": "99cf15332ee0b19cc2c104704228e57b252361d2d855dc4c0f7a10690e3c029e"
       }
     ]
+  },
+  "query_signatures": {
+    "cases": [
+      {
+        "name": "no query",
+        "method": "GET",
+        "path": "/server/stream",
+        "query": "",
+        "canonical_query": "",
+        "timestamp": "1700000100",
+        "nonce": "nonce-q1",
+        "body": "",
+        "string_to_sign": "GET\n/server/stream\n\n1700000100\nnonce-q1\n",
+        "signature": "9cd8102be2fbf7b454bea2b69078c47e069e95d2b927da1efe841efd62f759e6"
+      },
+      {
+        "name": "history",
+        "method": "GET",
+        "path": "/server/stream",
+        "query": "history=50",
+        "canonical_query": "history=50",
+        "timestamp": "1700000101",
+        "nonce": "nonce-q2",
+        "body": "",
+        "string_to_sign": "GET\n/server/stream\nhistory=50\n1700000101\nnonce-q2\n",
+        "signature": "64ce532f52cb1f83bdffc107e19bd25b13f9cbacce7f4ad5d004e9dfc17ef144"
+      },
+      {
+        "name": "sorted, percent escape",
+        "method": "GET",
+        "path": "/server/stream",
+        "query": "history=50&b=x%20y",
+        "canonical_query": "b=x%20y&history=50",
+        "timestamp": "1700000102",
+        "nonce": "nonce-q3",
+        "body": "",
+        "string_to_sign": "GET\n/server/stream\nb=x%20y&history=50\n1700000102\nnonce-q3\n",
+        "signature": "b874bc64df02a4a73eb3ae28bc0013ddd6f6b2da5fb065f05a78a48c02b519ad"
+      },
+      {
+        "name": "escaped key",
+        "method": "GET",
+        "path": "/server/stream",
+        "query": "%68istory=5",
+        "canonical_query": "history=5",
+        "timestamp": "1700000103",
+        "nonce": "nonce-q4",
+        "body": "",
+        "string_to_sign": "GET\n/server/stream\nhistory=5\n1700000103\nnonce-q4\n",
+        "signature": "86107255eacbe626bc4a3e6ec1c88f39a0e449a5a1d836530b01cb4f14b17b00"
+      },
+      {
+        "name": "repeated keys, empty items, missing value",
+        "method": "GET",
+        "path": "/server/stream",
+        "query": "c&a=2&&a=1",
+        "canonical_query": "a=1&a=2&c=",
+        "timestamp": "1700000104",
+        "nonce": "nonce-q5",
+        "body": "",
+        "string_to_sign": "GET\n/server/stream\na=1&a=2&c=\n1700000104\nnonce-q5\n",
+        "signature": "de8948cdd5d865fb60769e2b198f45580a22585be316328b56011e876d43f03e"
+      },
+      {
+        "name": "plus is literal, non-ASCII, = in a value",
+        "method": "GET",
+        "path": "/server/stream",
+        "query": "d=+=%c3%a9%7E",
+        "canonical_query": "d=%2B%3D%C3%A9~",
+        "timestamp": "1700000105",
+        "nonce": "nonce-q6",
+        "body": "",
+        "string_to_sign": "GET\n/server/stream\nd=%2B%3D%C3%A9~\n1700000105\nnonce-q6\n",
+        "signature": "623a7ec59084830c18bfe0902af3bb9e4cdfb888868884a085e58b4ff5a6019e"
+      }
+    ]
   }
 }

@@ -155,30 +155,19 @@ public final class HttpUtil {
         return colon > 0 && colon == address.lastIndexOf(':') && address.indexOf('.') > 0 ? address.substring(0, colon) : address;
     }
 
-    /** One bucket per IPv4 address and per IPv6 /64, which is what one client controls. */
-    static String rateLimitKey(String ip) {
-        if (!IpMatcher.isAddress(ip)) return "unknown";
-        try {
-            byte[] address = java.net.InetAddress.getByName(ip).getAddress();
-            return address.length == 16 ? java.util.HexFormat.of().formatHex(address, 0, 8) : ip;
-        } catch (java.net.UnknownHostException e) {
-            return "unknown";
-        }
-    }
-
     /**
      * The per-address limit, consumed exactly once per request and before its body is read.
      * Writes the 429 response itself; returns {@code true} if the request may proceed.
      */
     public static boolean allowAddress(HttpExchange ex, Config config) throws IOException {
         TokenManager.RateLimitSettings s = config == null ? null : config.getRateLimitSettings();
-        return s == null || allow(ex, consume("ip", rateLimitKey(remoteIp(ex)), s.perIp));
+        return s == null || allow(ex, consume("ip", IpMatcher.client(remoteIp(ex)), s.perIp));
     }
 
     /** The additional limit of {@code /pickup}; like {@link #allowAddress}. */
     public static boolean allowPickup(HttpExchange ex, Config config) throws IOException {
         TokenManager.RateLimitSettings s = config == null ? null : config.getRateLimitSettings();
-        return s == null || allow(ex, consume("pickup", rateLimitKey(remoteIp(ex)), s.pickup));
+        return s == null || allow(ex, consume("pickup", IpMatcher.client(remoteIp(ex)), s.pickup));
     }
 
     private static boolean allow(HttpExchange ex, long wait) throws IOException {
@@ -245,10 +234,14 @@ public final class HttpUtil {
         if (version != null && !signsQuery && !"1".equals(version.trim())) return AuthResult.fail(401, "unauthorized", "auth_version_unsupported");
         if (!signsQuery && config.getSecurity().minAuthVersion() > 1) return AuthResult.fail(401, "unauthorized", "auth_version_too_old");
 
+        String rawQuery = ex.getRequestURI().getRawQuery();
         String query = "";
-        if (signsQuery) {
+        if (!signsQuery) {
+            // Version 1 doesn't sign the query, so anyone on the way could have added or changed it.
+            if (rawQuery != null && !rawQuery.isEmpty()) return AuthResult.fail(401, "unauthorized", "query_not_signed");
+        } else {
             try {
-                query = TokenManager.canonicalQuery(ex.getRequestURI().getRawQuery()) + "\n";
+                query = TokenManager.canonicalQuery(rawQuery) + "\n";
             } catch (IllegalArgumentException e) {
                 return AuthResult.fail(401, "unauthorized", "invalid_credentials");
             }
