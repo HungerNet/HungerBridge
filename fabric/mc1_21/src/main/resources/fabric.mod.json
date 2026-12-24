@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "HungerBridge runtime (Minecraft 1.21.11)",
   "description": "Nested in HungerBridge; Fabric Loader loads it only on Minecraft 1.21.11.",
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "provides": ["hungerbridge_runtime"],
   "environment": "server",
   "entrypoints": {

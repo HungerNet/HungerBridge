@@ -5,7 +5,7 @@
   "name": "HungerBridge",
   "description": "HTTP bridge for Paper, Folia, Fabric and NeoForge servers",
   "authors": ["iFamished"],
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "icon": "hungerbridge-icon.png",
   "environment": "server",
   "jars": ${jars},

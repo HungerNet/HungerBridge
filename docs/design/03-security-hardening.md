@@ -184,4 +184,4 @@ The flag never worked because command output was captured by listening to the co
 the command ran *as the console*. The appender-muting design that used to be here treated the
 symptom (global, racy, loader-specific). 5-alpha.1 fixes the cause instead: feedback is captured
 from a dedicated command source (Fabric `CommandSource`, Paper `Bukkit.createCommandSender`) and
-echoed to the console only when `show_console` is true. See `PLAN.md` §7 and `ENDPOINTS.md`.
+echoed to the console only when `show_console` is true. See `ENDPOINTS.md`.
