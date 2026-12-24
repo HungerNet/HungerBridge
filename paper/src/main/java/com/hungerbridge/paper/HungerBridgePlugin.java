@@ -9,9 +9,6 @@ import com.hungerbridge.common.log.PlatformLogAppender;
 import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.paper.scheduler.PlatformScheduler;
 import org.bukkit.Bukkit;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.Listener;
-import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.nio.file.Path;
@@ -44,7 +41,7 @@ public final class HungerBridgePlugin extends JavaPlugin {
         config.setMinecraftVersion(normalizeMinecraftVersion(Bukkit.getMinecraftVersion(), Bukkit.getVersion()));
         config.setBridgeVersion(pluginVersion());
 
-        CommandExecutor executor = new PaperCommandExecutor(this, scheduler);
+        CommandExecutor executor = new PaperCommandExecutor(scheduler);
 
         // /server/stop: Bukkit.shutdown() must run on the main thread (Paper) or the
         // global region thread (Folia), exactly like the vanilla /stop command.
@@ -59,16 +56,7 @@ public final class HungerBridgePlugin extends JavaPlugin {
 
         PaperCommandRegistrar.register(this, bridgeServer);
 
-        // Bukkit's `/reload` re-creates plugins; re-read HungerBridge config too.
-        getServer().getPluginManager().registerEvents(new Listener() {
-            @EventHandler
-            public void onServerCommand(ServerCommandEvent ev) {
-                String cmd = ev.getCommand() == null ? "" : ev.getCommand().trim().toLowerCase();
-                if ((cmd.equals("reload") || cmd.startsWith("reload ")) && bridgeServer != null) {
-                    bridgeServer.reloadConfig();
-                }
-            }
-        }, this);
+        getServer().getPluginManager().registerEvents(new PaperEventListener(bridgeServer), this);
 
         logger.info("Enabled (" + scheduler.platformName() + ", Minecraft " + config.getMinecraftVersion() + ", HungerBridge " + config.getVersion() + ")");
     }
@@ -103,6 +91,7 @@ public final class HungerBridgePlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         if (bridgeServer != null) {
+            if (Bukkit.isStopping()) bridgeServer.minecraftStopping(); // not when only plugins are reloaded
             bridgeServer.stop();
             bridgeServer = null;
         }

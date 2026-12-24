@@ -4,7 +4,9 @@ import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.log.BridgeLogger;
 import com.hungerbridge.vanilla.VanillaBridge;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -12,6 +14,10 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.ServerChatEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.entity.player.AdvancementEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -46,6 +52,20 @@ public final class HungerBridgeNeoForge {
                 bridge.start(event.getServer(), FMLPaths.CONFIGDIR.get().resolve("HungerBridge"), version));
         events.addListener(ServerTickEvent.Pre.class, event -> tickStartNanos = System.nanoTime());
         events.addListener(ServerTickEvent.Post.class, event -> bridge.ticks().record(System.nanoTime() - tickStartNanos));
+        // LOWEST: after other mods had their chance to change or cancel the event.
+        events.addListener(EventPriority.LOWEST, PlayerEvent.PlayerLoggedInEvent.class, event -> {
+            if (event.getEntity() instanceof ServerPlayer player) bridge.playerJoined(player);
+        });
+        events.addListener(EventPriority.LOWEST, PlayerEvent.PlayerLoggedOutEvent.class, event -> {
+            if (event.getEntity() instanceof ServerPlayer player) bridge.playerLeft(player, player.connection.getConnection());
+        });
+        events.addListener(EventPriority.LOWEST, ServerChatEvent.class, event -> bridge.playerChatted(event.getPlayer(), event.getRawText()));
+        events.addListener(EventPriority.LOWEST, LivingDeathEvent.class, event -> {
+            if (event.getEntity() instanceof ServerPlayer player) bridge.playerDied(player);
+        });
+        events.addListener(EventPriority.LOWEST, AdvancementEvent.AdvancementEarnEvent.class, event -> {
+            if (event.getEntity() instanceof ServerPlayer player) bridge.advancementEarned(player, event.getAdvancement());
+        });
         events.addListener(OnDatapackSyncEvent.class, this::onDatapackSync);
         events.addListener(ServerStoppingEvent.class, event -> bridge.stop());
         // A crashed server skips ServerStoppingEvent; without this its HTTP threads would live on.

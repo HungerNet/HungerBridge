@@ -32,6 +32,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // ApiSpecTest reads them
+    inputs.files(rootProject.file("api/openapi.yaml"), rootProject.file("ENDPOINTS.md"))
     testLogging {
         events "failed"
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

@@ -103,7 +103,7 @@ public final class AuditLogger {
 
     /** A command about to run, in full. */
     public static void logRun(Path configDir, String endpoint, String method, String remoteIp, String tokenId, String command, String result) {
-        write(configDir, line(endpoint, method, remoteIp, tokenId, null, Map.of("command", redact(command, null)), result));
+        write(configDir, line(endpoint, method, remoteIp, tokenId, null, Map.of("command", redactCommand(command)), result));
     }
 
     /** A request refused before authentication (address filter, rate limit); one is listed per minute and client. */
@@ -211,6 +211,11 @@ public final class AuditLogger {
             if (length > MAX_BRIEF) return value.substring(0, i) + "...(" + (value.length() - i) + " more characters)";
         }
         return value;
+    }
+
+    /** {@code command} as the audit log writes it. */
+    public static String redactCommand(String command) {
+        return redact(command, null);
     }
 
     private static String redact(String value, String key) {

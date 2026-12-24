@@ -4,8 +4,7 @@ import com.google.gson.JsonObject;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
 import com.hungerbridge.common.Logger;
-import com.hungerbridge.common.ProcessMemoryProvider;
-import com.hungerbridge.common.ProcessMemoryProviderFactory;
+import com.hungerbridge.common.ProcessMemory;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.security.Permissions;
@@ -77,8 +76,8 @@ public final class SystemHandlers {
     }
 
     /**
-     * GET /system/memory → heap / non-heap / JVM / process bytes. {@code nonheap_max_bytes}
-     * is {@code null} when unbounded.
+     * GET /system/memory → heap / non-heap / JVM / process bytes (process: Linux only, 0
+     * elsewhere). {@code nonheap_max_bytes} is {@code null} when unbounded.
      */
     public static final class Memory extends ApiHandler {
         public Memory(Config config, Logger logger) {
@@ -87,6 +86,12 @@ public final class SystemHandlers {
 
         @Override
         protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
+            JsonObject resp = Json.obj("ok", true);
+            usage().entrySet().forEach(e -> resp.add(e.getKey(), e.getValue()));
+            HttpUtil.writeJson(ex, 200, resp);
+        }
+
+        static JsonObject usage() {
             MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
             MemoryUsage nonHeap = ManagementFactory.getMemoryMXBean().getNonHeapMemoryUsage();
             long heapUsed = Math.max(0L, heap.getUsed());
@@ -96,18 +101,8 @@ public final class SystemHandlers {
             long nonheapCommitted = Math.max(0L, nonHeap.getCommitted());
             Long nonheapMax = nonHeap.getMax() >= 0L ? nonHeap.getMax() : null;
 
-            long processUsed = 0L;
-            long processVirtual = 0L;
-            try {
-                ProcessMemoryProvider provider = ProcessMemoryProviderFactory.create();
-                processUsed = Math.max(0L, provider.getProcessUsedBytes());
-                processVirtual = Math.max(0L, provider.getProcessVirtualBytes());
-            } catch (RuntimeException ignored) {
-                // unsupported platform → 0
-            }
-
-            HttpUtil.writeJson(ex, 200, Json.obj(
-                    "ok", true,
+            ProcessMemory process = ProcessMemory.read();
+            return Json.obj(
                     "heap_used_bytes", heapUsed,
                     "heap_committed_bytes", heapCommitted,
                     "heap_max_bytes", heapMax,
@@ -117,8 +112,8 @@ public final class SystemHandlers {
                     "jvm_used_bytes", heapUsed + nonheapUsed,
                     "jvm_committed_bytes", heapCommitted + nonheapCommitted,
                     "jvm_max_bytes", nonheapMax == null ? heapMax : heapMax + nonheapMax,
-                    "process_used_bytes", processUsed,
-                    "process_virtual_bytes", processVirtual));
+                    "process_used_bytes", process.resident(),
+                    "process_virtual_bytes", process.virtual());
         }
     }
 

@@ -1,6 +1,9 @@
 package com.hungerbridge.common;
 
+import com.hungerbridge.common.security.AllowedCommands;
+import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.Permissions;
+import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
 import org.yaml.snakeyaml.Yaml;
 
@@ -12,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -19,6 +23,10 @@ import java.util.TreeSet;
  * policies, so a token whose policy is missing has no permissions.
  */
 public final class TokensConfig {
+    private static final Set<String> KEYS =
+            Set.of("id", "default-expiry", "permissions", "allowed-ips", "rate-limit", "allowed-commands");
+    private static final Set<String> RATE_LIMIT_KEYS = Set.of("burst", "rps");
+
     public final Map<String, TokenPolicy> policies = new LinkedHashMap<>();
 
     public static final class TokenPolicy {
@@ -29,6 +37,16 @@ public final class TokensConfig {
         /** Seconds, 0 = never, or {@link #INVALID_EXPIRY}: tokens then need an explicit expiry. */
         public long defaultExpiry = 0L;
         public final List<String> permissions = new ArrayList<>();
+        /** Where its tokens may connect from, besides the filter of security.yaml; {@code null} = anywhere. */
+        public List<String> allowedIps;
+        /** Replaces the {@code per-token} limit of security.yaml; {@code null} = that one. */
+        public RateLimits.Bucket rateLimit;
+        /** What its tokens may run through /server/run; {@code null} = everything. */
+        public AllowedCommands allowedCommands;
+
+        public boolean allowsAddress(String ip) {
+            return allowedIps == null || IpMatcher.matchesAny(allowedIps, ip);
+        }
     }
 
     public TokenPolicy getPolicy(String policyId) {
@@ -89,14 +107,50 @@ public final class TokensConfig {
             } else if (raw.get("permissions") != null && logger != null) {
                 logger.warn("policies.yaml: 'permissions' of policy '" + policy.id + "' is not a list, so it grants nothing");
             }
-            if (logger != null && policy.permissions.contains("server.*") && !policy.permissions.contains("*")
-                    && Permissions.EXPLICIT_ONLY.stream().noneMatch(policy.permissions::contains)) {
-                logger.info("policies.yaml: 'server.*' of policy '" + policy.id + "' does not include "
-                        + String.join(" and ", new TreeSet<>(Permissions.EXPLICIT_ONLY)) + "; add them by name if its tokens need them");
+            if (logger != null && !policy.permissions.contains("*")) {
+                for (String wildcard : List.of("server.*", "players.*")) {
+                    Set<String> apart = new TreeSet<>(Permissions.EXPLICIT_ONLY);
+                    apart.removeIf(node -> !node.startsWith(wildcard.substring(0, wildcard.length() - 1)));
+                    if (!policy.permissions.contains(wildcard) || apart.stream().anyMatch(policy.permissions::contains)) continue;
+                    logger.info("policies.yaml: '" + wildcard + "' of policy '" + policy.id + "' does not include "
+                            + String.join(", ", apart).replaceFirst(", (?=[^,]*$)", " and ") + "; add them by name if its tokens need them");
+                }
+            }
+            try {
+                restrictions(policy, raw);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("policies.yaml: policy '" + policy.id + "': " + e.getMessage(), e);
             }
             config.policies.put(policy.id, policy);
         }
         return config;
+    }
+
+    /**
+     * The optional settings that take something away from a policy's tokens. A mistake in one
+     * makes the file invalid: ignored, it would leave the tokens with more than was meant.
+     */
+    private static void restrictions(TokenPolicy policy, Map<?, ?> raw) {
+        SecurityConfig.requireKnownKeys(raw, KEYS, "");
+        if (raw.containsKey("allowed-ips")) policy.allowedIps = SecurityConfig.addresses(raw.get("allowed-ips"), "allowed-ips");
+        if (raw.containsKey("allowed-commands")) {
+            if (!(raw.get("allowed-commands") instanceof List<?> names)) throw new IllegalArgumentException("allowed-commands must be a list, for example [list, say]");
+            try {
+                policy.allowedCommands = AllowedCommands.parse(names);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("allowed-commands: " + e.getMessage(), e);
+            }
+        }
+        if (raw.containsKey("rate-limit")) {
+            if (!(raw.get("rate-limit") instanceof Map<?, ?> limit)) throw new IllegalArgumentException("rate-limit must have 'burst' and 'rps'");
+            SecurityConfig.requireKnownKeys(limit, RATE_LIMIT_KEYS, "rate-limit.");
+            policy.rateLimit = new RateLimits.Bucket(positive(limit.get("burst"), "rate-limit.burst"), positive(limit.get("rps"), "rate-limit.rps"));
+        }
+    }
+
+    private static int positive(Object value, String name) {
+        if (value instanceof Integer number && number > 0) return number;
+        throw new IllegalArgumentException(name + " must be a whole number above 0, got '" + value + "'");
     }
 
     private static long expiry(Object value) {

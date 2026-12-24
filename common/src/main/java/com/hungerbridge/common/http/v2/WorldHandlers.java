@@ -40,9 +40,8 @@ public final class WorldHandlers {
 
         @Override
         protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-            HttpUtil.writeJson(ex, 200, Json.obj("ok", true,
-                    "tps", executor.getTps(), "tps_1m", executor.getTps1m(),
-                    "tps_5m", executor.getTps5m(), "tps_15m", executor.getTps15m()));
+            CommandExecutor.Performance p = executor.performance();
+            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "tps", p.tps(), "tps_1m", p.tps1m(), "tps_5m", p.tps5m(), "tps_15m", p.tps15m()));
         }
     }
 
@@ -57,14 +56,14 @@ public final class WorldHandlers {
 
         @Override
         protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "mspt", executor.getTickTimeMs()));
+            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "mspt", executor.performance().mspt()));
         }
     }
 
     /**
      * GET /world/time → overworld time: {@code time} (tick of day, 0–23999),
      * {@code full_time} (absolute day-time ticks), {@code day} and {@code server_time}
-     * (wall clock, epoch seconds). Values are -1 when the world is not loaded yet.
+     * (wall clock, epoch seconds). Values are -1 when unavailable.
      */
     public static final class Time extends ApiHandler {
         private final CommandExecutor executor;
@@ -76,7 +75,7 @@ public final class WorldHandlers {
 
         @Override
         protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-            long full = executor.getWorldFullTime();
+            long full = executor.worldFullTime();
             long time = full < 0 ? -1L : Math.floorMod(full, 24000L);
             long day = full < 0 ? -1L : Math.floorDiv(full, 24000L);
             HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "time", time, "full_time", full, "day", day,
@@ -84,7 +83,7 @@ public final class WorldHandlers {
         }
     }
 
-    /** GET /world/weather → {@code clear}, {@code rain} or {@code thunder} (overworld). */
+    /** GET /world/weather → {@code clear}, {@code rain} or {@code thunder} (overworld); {@code unknown} when unavailable. */
     public static final class Weather extends ApiHandler {
         private final CommandExecutor executor;
 
@@ -95,15 +94,16 @@ public final class WorldHandlers {
 
         @Override
         protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-            String weather = executor.getWeather();
-            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "weather", weather == null || weather.isBlank() ? "clear" : weather));
+            String weather = executor.weather();
+            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "weather", weather == null ? "unknown" : weather));
         }
     }
 
     /**
-     * GET /world/chunks and /world/entities → {@code total} plus the three vanilla
-     * dimensions ({@code world}, {@code world_nether}, {@code world_the_end}). Worlds
-     * that could not be sampled report -1 and are excluded from the total.
+     * GET /world/chunks and /world/entities → {@code total} plus every world: the three
+     * vanilla dimensions ({@code world}, {@code world_nether}, {@code world_the_end}, 0 if the
+     * server doesn't have one) and others by name. Worlds that could not be sampled report -1
+     * and are excluded from the total, which is -1 if none could.
      */
     public static final class Counts extends ApiHandler {
         private final CommandExecutor executor;
@@ -117,16 +117,18 @@ public final class WorldHandlers {
 
         @Override
         protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-            Map<String, Integer> counts = chunks ? executor.getWorldChunkCounts() : executor.getWorldEntityCounts();
-            int total = 0;
-            for (Integer v : counts.values()) {
-                if (v != null && v > 0) total += v;
+            Map<String, Integer> counts = chunks ? executor.chunkCounts() : executor.entityCounts();
+            JsonObject resp = Json.obj("ok", true, "total", -1);
+            for (String world : List.of("world", "world_nether", "world_the_end")) resp.addProperty(world, counts == null ? -1 : 0);
+            if (counts != null) {
+                counts.forEach((world, count) -> {
+                    // A world can have any name, but not take the place of these.
+                    if (!world.equals("ok") && !world.equals("total")) resp.addProperty(world, count);
+                });
+                List<Integer> sampled = counts.values().stream().filter(n -> n >= 0).toList();
+                if (!sampled.isEmpty()) resp.addProperty("total", sampled.stream().mapToInt(Integer::intValue).sum());
             }
-            HttpUtil.writeJson(ex, 200, Json.obj("ok", true,
-                    "total", total,
-                    "world", counts.getOrDefault("world", 0),
-                    "world_nether", counts.getOrDefault("world_nether", 0),
-                    "world_the_end", counts.getOrDefault("world_the_end", 0)));
+            HttpUtil.writeJson(ex, 200, resp);
         }
     }
 }

@@ -3,10 +3,12 @@ package com.hungerbridge.common.http.v2;
 import com.google.gson.JsonObject;
 import com.hungerbridge.common.AuditLogger;
 import com.hungerbridge.common.CommandExecutor;
-import com.hungerbridge.common.CommandTimeoutException;
+import com.hungerbridge.common.ServerTimeoutException;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
 import com.hungerbridge.common.Logger;
+import com.hungerbridge.common.TokensConfig;
+import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.security.Permissions;
@@ -22,8 +24,10 @@ import java.util.List;
  * <p>Runs with console permissions on the server thread (Folia: the global region). The
  * output is the command's feedback, captured from a dedicated command source; it is written
  * to the server console only when {@code show_console} is true. A command the server does
- * not run within {@link CommandExecutor#COMMAND_TIMEOUT_MS} is a 504 {@code command_timeout}
- * (it may still run later).
+ * not finish within {@link CommandExecutor#COMMAND_TIMEOUT_MS} is a 504 {@code command_timeout};
+ * its {@code reason} says whether the command never ran ({@code not_run}, and it won't later) or
+ * is still at it ({@code still_running}). A policy's {@code allowed-commands} limits what its
+ * tokens may run.
  */
 public final class RunHandler extends ApiHandler {
 
@@ -45,14 +49,21 @@ public final class RunHandler extends ApiHandler {
         }
         boolean showConsole = optBoolean(body, "show_console", false);
         String tokenId = HttpUtil.authTokenId(ex);
+        TokensConfig.TokenPolicy policy = HttpUtil.policy(HttpUtil.authToken(ex), config);
+        if (policy != null && policy.allowedCommands != null && !policy.allowedCommands.permits(command)) {
+            HttpUtil.error(ex, 403, "forbidden", "The token's policy does not allow this command. It allows: "
+                    + String.join(", ", policy.allowedCommands.names()), config, "command_not_allowed");
+            return;
+        }
         AuditLogger.logRun(config.getConfigDir(), "/server/run", ex.getRequestMethod(), HttpUtil.remoteIp(ex), tokenId, command, "executing");
+        GameEvents.get().commandExecuted(tokenId, command);
 
         List<String> output;
         try {
             output = executor.run(command, showConsole);
-        } catch (CommandTimeoutException e) {
+        } catch (ServerTimeoutException e) {
             if (logger != null) logger.warn("Command from token " + tokenId + " timed out: " + e.getMessage());
-            HttpUtil.error(ex, 504, "command_timeout", e.getMessage(), config);
+            HttpUtil.error(ex, 504, "command_timeout", e.getMessage(), config, e.reason());
             return;
         }
         JsonObject resp = Json.obj("ok", true);

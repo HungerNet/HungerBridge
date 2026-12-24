@@ -1,7 +1,11 @@
 package com.hungerbridge.common;
 
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.security.Permissions;
+import com.hungerbridge.common.security.RequestSigning;
+import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
+import com.hungerbridge.common.testing.Nonces;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -32,8 +36,8 @@ public final class PolicySemanticsTest {
 
         assertNotNull(t.permissions);
         assertTrue(t.permissions.isEmpty());
-        assertFalse(TokenManager.permissionMatches("server.log", t.permissions));
-        assertFalse(TokenManager.permissionMatches("admin", t.permissions));
+        assertFalse(Permissions.matches("server.log", t.permissions));
+        assertFalse(Permissions.matches("admin", t.permissions));
     }
 
     @Test
@@ -43,9 +47,9 @@ public final class PolicySemanticsTest {
         token.revoked = false;
         token.expiry = 0;
 
-        assertTrue(TokenManager.permissionMatches("server.log", token.permissions));
-        assertTrue(TokenManager.permissionMatches("world.time", token.permissions));
-        assertFalse(TokenManager.permissionMatches("admin.audit", token.permissions));
+        assertTrue(Permissions.matches("server.log", token.permissions));
+        assertTrue(Permissions.matches("world.time", token.permissions));
+        assertFalse(Permissions.matches("admin.audit", token.permissions));
     }
 
     @Test
@@ -62,7 +66,7 @@ public final class PolicySemanticsTest {
         var merged = HttpUtil.mergedPermissions(token, config);
         assertTrue(merged.contains("*"));
         assertTrue(merged.contains("auth.check"));
-        assertTrue(TokenManager.permissionMatches("auth.check", merged));
+        assertTrue(Permissions.matches("auth.check", merged));
     }
 
     @Test
@@ -81,19 +85,19 @@ public final class PolicySemanticsTest {
                     rps: 2
                 """);
 
-        TokenManager.RateLimitSettings cfg = Config.load(dir, null).getRateLimitSettings();
-        assertEquals(20, cfg.perIp.burst);
-        assertEquals(10, cfg.perIp.rps);
-        assertEquals(10, cfg.perToken.burst);
-        assertEquals(5, cfg.perToken.rps);
-        assertEquals(5, cfg.pickup.burst);
-        assertEquals(2, cfg.pickup.rps);
+        RateLimits cfg = Config.load(dir, null).getRateLimitSettings();
+        assertEquals(20, cfg.perIp().burst());
+        assertEquals(10, cfg.perIp().rps());
+        assertEquals(10, cfg.perToken().burst());
+        assertEquals(5, cfg.perToken().rps());
+        assertEquals(5, cfg.pickup().burst());
+        assertEquals(2, cfg.pickup().rps());
     }
 
     @Test
     public void constantTimeHexComparisonRejectsMismatchedSignature() {
-        assertTrue(TokenManager.constantTimeEqualsHex("abcd", "ABCD"));
-        assertFalse(TokenManager.constantTimeEqualsHex("abcd", "abce"));
+        assertTrue(RequestSigning.constantTimeEqualsHex("abcd", "ABCD"));
+        assertFalse(RequestSigning.constantTimeEqualsHex("abcd", "abce"));
     }
 
     @Test
@@ -179,15 +183,8 @@ public final class PolicySemanticsTest {
         TokenManager tm = new TokenManager(dir, logger);
         tm.setDebug(true);
 
-        java.lang.reflect.Field nonceField = TokenManager.class.getDeclaredField("nonceExpiries");
-        nonceField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        java.util.Map<String, Long> nonceExpiries = (java.util.Map<String, Long>) nonceField.get(tm);
-        nonceExpiries.put("expired-nonce", System.currentTimeMillis() / 1000L - 10L);
-
-        java.lang.reflect.Method sweep = TokenManager.class.getDeclaredMethod("sweepExpiredNonces");
-        sweep.setAccessible(true);
-        sweep.invoke(tm);
+        Nonces.expiries(tm).put("expired-nonce", System.currentTimeMillis() / 1000L - 10L);
+        Nonces.sweep(tm);
 
         assertFalse(dbgLevels.isEmpty());
         assertTrue(dbgLevels.stream().allMatch(level -> Logger.DEBUG_LEVEL.equals(level)));

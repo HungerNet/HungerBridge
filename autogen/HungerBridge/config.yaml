@@ -13,8 +13,11 @@
 #   increase the amount of operational telemetry written to logs and served
 #   to SSE clients. DO NOT enable `debug: true` in production environments.
 # players.max-list:
-#   Maximum number of player entries returned by the /players endpoint. This
+#   Maximum number of player names returned by /players/list and /server/status. This
 #   is a safety bound so very large server populations do not overwhelm clients.
+# events.tps-alert-threshold:
+#   /server/events sends a tps_alert when the 1-minute TPS stays below this for
+#   about 30 seconds, and another when it has recovered. 0 = never. Default 15.
 
 port: 1913
 bind-address: 127.0.0.1
@@ -22,3 +25,6 @@ debug: false
 
 players:
   max-list: 50
+
+events:
+  tps-alert-threshold: 15

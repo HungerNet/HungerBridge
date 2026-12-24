@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **Game events**: `GET /server/events` streams joins, leaves, chat, deaths, advancements, server start and
+  stop, low TPS, and what tokens do, on every loader. It resumes like the log stream. `events.read` grants it;
+  chat needs `events.chat` too, and what tokens do `events.audit`.
+* **Player management**: `/players/info`, `kick`, `ban`, `pardon`, `whitelist` and `message`. A moderation bot no longer
+  needs `server.run`. `players.*` still only reads: the other nodes must be listed by name.
+* **Limits per policy** in `policies.yaml`: `allowed-ips`, `rate-limit` and `allowed-commands`. `/auth/check` reports them.
+* **`GET /server/status`** returns TPS, tick time, players and memory in one request.
+* `api/openapi.yaml` describes the API for programs. Tests compare it with the code, with `ENDPOINTS.md` and with what
+  real servers answer.
+
+### Changed
+* **`policies.yaml` must not have settings HungerBridge doesn't know**, so that a mistyped limit isn't silently ignored.
+  Check the settings of your policies before updating; the log names the first one it finds. A file with a mistake
+  leaves every token without permissions at startup, and `/hb reload` keeps the previous policies.
+* The Fabric and NeoForge mods state their license as GPL-3.0, like `LICENSE`. They said MIT by mistake.
+
+### Fixed
+* **A command that timed out could still run later** on Fabric, NeoForge and Folia, so a client that tried again ran it
+  twice. It never runs now if the 504 says `reason: "not_run"`; `"still_running"` means that it had begun.
+* **A server that hangs looked empty.** Fabric and NeoForge reported 0 players, chunks and entities, and every loader
+  `clear` weather. They report `-1` and `unknown` now.
+* `/world/chunks` and `/world/entities` left out modded and custom dimensions, except in the total.
+* `/hb token rotate` and `revoke` left older pickup links working, and `remove` kept the token's name taken while
+  its pickup link was unused.
+* `/hb token list` showed expired tokens as active.
+* `/world/tps` on Paper waits for the server thread once instead of four times.
+
 ## 5-alpha.9: security fixes
 
 ### Security

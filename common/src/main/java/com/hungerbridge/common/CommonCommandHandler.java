@@ -78,7 +78,7 @@ public final class CommonCommandHandler {
                 out.add(BridgeMessage.header("Tokens (" + tokens.size() + ")"));
                 if (tokens.isEmpty()) out.add(BridgeMessage.info("No tokens. Create one with /hb token create <id> <policy>"));
                 for (TokenManager.Token t : tokens.values()) {
-                    out.add(BridgeMessage.detail(t.id, "policy " + t.policyId + " · " + (t.revoked ? "revoked" : "active")
+                    out.add(BridgeMessage.detail(t.id, "policy " + t.policyId + " · " + (t.revoked ? "revoked" : t.isExpired() ? "expired" : "active")
                             + " · expires " + (t.expiry > 0 ? Instant.ofEpochSecond(t.expiry).toString() : "never")));
                 }
             }
@@ -137,13 +137,12 @@ public final class CommonCommandHandler {
                 return;
             }
         }
-        TokenManager.IssueResult issued = tm.issueTokenWithPickup(id, expirySeconds, null, PICKUP_TTL_SECONDS);
+        TokenManager.IssueResult issued = tm.issueForPolicy(id, policyId, expirySeconds, PICKUP_TTL_SECONDS);
         if (issued == null) {
             out.set(0, BridgeMessage.header("Token not created"));
-            out.add(BridgeMessage.error("A token with id " + id + " already exists or is waiting for pickup"));
+            out.add(BridgeMessage.error("A token with id " + id + " already exists"));
             return;
         }
-        tm.setTokenPolicyId(issued.tokenId, policyId);
         out.add(BridgeMessage.success(issued.tokenId + " uses policy " + policyId));
         TokenManager.Token token = tm.listTokens().get(issued.tokenId);
         if (token != null && token.expiry > 0) out.add(BridgeMessage.detail("Expires", Instant.ofEpochSecond(token.expiry).toString()));

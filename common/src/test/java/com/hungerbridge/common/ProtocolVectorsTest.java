@@ -3,6 +3,7 @@ package com.hungerbridge.common;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.hungerbridge.common.security.RequestSigning;
 import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.testing.SignedHttp;
 import org.junit.jupiter.api.Test;
@@ -32,9 +33,9 @@ public final class ProtocolVectorsTest {
             JsonObject c = el.getAsJsonObject();
             String name = c.get("name").getAsString();
             String expected = c.get("canonical").getAsString();
-            assertEquals(expected, TokenManager.canonicalizeBody(c.get("input").getAsString()), name + " (raw input)");
+            assertEquals(expected, RequestSigning.canonicalizeBody(c.get("input").getAsString()), name + " (raw input)");
             // what the server actually receives from the client is the canonical text itself
-            assertEquals(expected, TokenManager.canonicalizeBody(expected), name + " (fixed point)");
+            assertEquals(expected, RequestSigning.canonicalizeBody(expected), name + " (fixed point)");
         }
     }
 
@@ -42,7 +43,7 @@ public final class ProtocolVectorsTest {
     public void pathNormalizationMatchesPythonClient() throws Exception {
         for (JsonElement el : vectors().getAsJsonArray("paths")) {
             JsonObject c = el.getAsJsonObject();
-            assertEquals(c.get("normalized").getAsString(), TokenManager.normalizePath(c.get("input").getAsString()), c.toString());
+            assertEquals(c.get("normalized").getAsString(), RequestSigning.normalizePath(c.get("input").getAsString()), c.toString());
         }
     }
 
@@ -52,11 +53,11 @@ public final class ProtocolVectorsTest {
         byte[] key = SignedHttp.hex(sig.get("secret_hex").getAsString());
         for (JsonElement el : sig.getAsJsonArray("cases")) {
             JsonObject c = el.getAsJsonObject();
-            String sts = TokenManager.canonicalRequest(
+            String sts = RequestSigning.canonicalRequest(
                     c.get("method").getAsString(), c.get("path").getAsString(),
                     c.get("timestamp").getAsString(), c.get("nonce").getAsString(), c.get("body").getAsString());
             assertEquals(c.get("string_to_sign").getAsString(), sts);
-            assertEquals(c.get("signature").getAsString(), TokenManager.hmacHex(key, sts));
+            assertEquals(c.get("signature").getAsString(), RequestSigning.hmacHex(key, sts));
         }
     }
 
@@ -66,10 +67,10 @@ public final class ProtocolVectorsTest {
         for (JsonElement el : vectors().getAsJsonObject("query_signatures").getAsJsonArray("cases")) {
             JsonObject c = el.getAsJsonObject();
             String name = c.get("name").getAsString();
-            String query = TokenManager.canonicalQuery(c.get("query").getAsString());
+            String query = RequestSigning.canonicalQuery(c.get("query").getAsString());
             assertEquals(c.get("canonical_query").getAsString(), query, name);
-            assertEquals(query, TokenManager.canonicalQuery(query), name + " (fixed point)");
-            assertEquals(c.get("signature").getAsString(), TokenManager.hmacHex(key, c.get("string_to_sign").getAsString()), name);
+            assertEquals(query, RequestSigning.canonicalQuery(query), name + " (fixed point)");
+            assertEquals(c.get("signature").getAsString(), RequestSigning.hmacHex(key, c.get("string_to_sign").getAsString()), name);
         }
     }
 
@@ -79,6 +80,6 @@ public final class ProtocolVectorsTest {
         // U+1F60 followed by '0'. The surrogate-pair form must decode to the original text.
         String body = "{\"command\":\"say \\ud83d\\ude00\"}";
         assertEquals("say 😀", JsonParser.parseString(body).getAsJsonObject().get("command").getAsString());
-        assertEquals(body, TokenManager.canonicalizeBody(body));
+        assertEquals(body, RequestSigning.canonicalizeBody(body));
     }
 }

@@ -4,7 +4,11 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "MinecraftServerMixin",
-    "CommandSourceStackAccessor"
+    "CommandSourceStackAccessor",
+    "PlayerAdvancementsMixin",
+    "PlayerListMixin",
+    "ServerCommonPacketListenerImplAccessor",
+    "ServerPlayerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

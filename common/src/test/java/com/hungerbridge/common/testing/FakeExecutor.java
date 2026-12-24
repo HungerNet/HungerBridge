@@ -1,7 +1,8 @@
 package com.hungerbridge.common.testing;
 
 import com.hungerbridge.common.CommandExecutor;
-import com.hungerbridge.common.CommandTimeoutException;
+import com.hungerbridge.common.ServerTimeoutException;
+import com.hungerbridge.common.players.PlayerManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,7 +24,13 @@ public class FakeExecutor implements CommandExecutor {
 
     public final List<String> executed = new CopyOnWriteArrayList<>();
     public final List<Boolean> showConsoleFlags = new CopyOnWriteArrayList<>();
+    /** Names of the online players; {@code null}, like the values below, for "the server did not answer". */
     public volatile List<String> players = new ArrayList<>();
+    public volatile Performance performance = new Performance(20.0, 19.9, 19.8, 19.7, 1.25);
+    public volatile Map<String, Integer> chunks = worlds(441);
+    public volatile Map<String, Integer> entities = worlds(12);
+    public volatile String weather = "clear";
+    public final FakePlayers playerManager = new FakePlayers();
     private final Consumer<String> console;
     private final long startedAt = System.currentTimeMillis();
 
@@ -36,12 +43,20 @@ public class FakeExecutor implements CommandExecutor {
         this.console = console;
     }
 
+    private static Map<String, Integer> worlds(int overworld) {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        m.put("world", overworld);
+        m.put("world_nether", 0);
+        m.put("world_the_end", 0);
+        return m;
+    }
+
     @Override
-    public List<String> run(String command, boolean showConsole) throws CommandTimeoutException {
+    public List<String> run(String command, boolean showConsole) throws ServerTimeoutException {
         executed.add(command);
         showConsoleFlags.add(showConsole);
         String cmd = command.startsWith("/") ? command.substring(1) : command;
-        if (cmd.equals(TIMEOUT_COMMAND)) throw new CommandTimeoutException(command, COMMAND_TIMEOUT_MS);
+        if (cmd.equals(TIMEOUT_COMMAND)) throw new ServerTimeoutException(COMMAND_TIMEOUT_MS, false);
         List<String> feedback;
         if (cmd.equals("list")) {
             feedback = List.of("There are " + players.size() + " of a max of 20 players online: " + String.join(", ", players));
@@ -56,40 +71,22 @@ public class FakeExecutor implements CommandExecutor {
         return feedback;
     }
 
-    @Override public double getTps() { return 20.0; }
-    @Override public double getTps1m() { return 19.9; }
-    @Override public double getTps5m() { return 19.8; }
-    @Override public double getTps15m() { return 19.7; }
-    @Override public double getTickTimeMs() { return 1.25; }
-    @Override public List<String> getOnlinePlayerNames() { return Collections.unmodifiableList(players); }
-    @Override public int getMaxPlayers() { return 20; }
+    @Override public Performance performance() { return performance; }
+    @Override public List<String> onlinePlayerNames() { return players == null ? null : Collections.unmodifiableList(players); }
+    @Override public int maxPlayers() { return 20; }
+
+    @Override public Map<String, Integer> chunkCounts() { return chunks; }
+    @Override public Map<String, Integer> entityCounts() { return entities; }
+    @Override public PlayerManager players() { return playerManager; }
 
     @Override
-    public Map<String, Integer> getWorldChunkCounts() {
-        Map<String, Integer> m = new LinkedHashMap<>();
-        m.put("world", 441);
-        m.put("world_nether", 0);
-        m.put("world_the_end", 0);
-        return m;
-    }
-
-    @Override
-    public Map<String, Integer> getWorldEntityCounts() {
-        Map<String, Integer> m = new LinkedHashMap<>();
-        m.put("world", 12);
-        m.put("world_nether", 0);
-        m.put("world_the_end", 0);
-        return m;
-    }
-
-    @Override
-    public long getWorldFullTime() {
+    public long worldFullTime() {
         // 20 ticks per second since start, starting at "day 1, 1000"
         return 24000L + 1000L + (System.currentTimeMillis() - startedAt) / 50L;
     }
 
     @Override
-    public String getWeather() {
-        return "clear";
+    public String weather() {
+        return weather;
     }
 }

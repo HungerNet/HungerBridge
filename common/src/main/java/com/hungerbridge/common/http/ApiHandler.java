@@ -4,10 +4,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Logger;
+import com.hungerbridge.common.security.RequestSigning;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 /**
  * Base class for authenticated JSON endpoints. Enforces, in order:
@@ -23,6 +27,8 @@ public abstract class ApiHandler implements HttpHandler {
     private final String path;
     private final String method;
     private final String permission;
+    /** The {@code Allow} header of a 405. */
+    private String allowed;
 
     /**
      * @param permission permission node required, or {@code null} for "any valid token"
@@ -33,10 +39,29 @@ public abstract class ApiHandler implements HttpHandler {
         this.path = path;
         this.method = method;
         this.permission = permission;
+        this.allowed = method;
     }
 
-    public String path() {
+    public final String path() {
         return path;
+    }
+
+    public final String method() {
+        return method;
+    }
+
+    /** {@code null} for "any valid token". */
+    public final String permission() {
+        return permission;
+    }
+
+    /** One route for the handlers of a path that has several methods. */
+    public static HttpHandler route(List<ApiHandler> handlers) {
+        if (handlers.size() == 1) return handlers.get(0);
+        String allowed = String.join(", ", handlers.stream().map(ApiHandler::method).toList());
+        handlers.forEach(h -> h.allowed = allowed);
+        return ex -> handlers.stream().filter(h -> h.method.equalsIgnoreCase(ex.getRequestMethod())).findFirst()
+                .orElse(handlers.get(0)).handle(ex);
     }
 
     @Override
@@ -48,8 +73,8 @@ public abstract class ApiHandler implements HttpHandler {
                 return;
             }
             if (!method.equalsIgnoreCase(ex.getRequestMethod())) {
-                ex.getResponseHeaders().set("Allow", method);
-                HttpUtil.error(ex, 405, "method_not_allowed", "Use " + method, config);
+                ex.getResponseHeaders().set("Allow", allowed);
+                HttpUtil.error(ex, 405, "method_not_allowed", "Use " + allowed, config);
                 return;
             }
             if (!HttpUtil.hasCredentials(ex)) {
@@ -106,6 +131,32 @@ public abstract class ApiHandler implements HttpHandler {
             throw new HttpUtil.BadRequestException("Field '" + field + "' must be a string");
         }
         return el.getAsString();
+    }
+
+    /** A whole number; {@code fallback} if the field is missing. */
+    protected static long optLong(JsonObject body, String field, long fallback) throws HttpUtil.BadRequestException {
+        if (body == null || !body.has(field)) return fallback;
+        JsonElement el = body.get(field);
+        if (el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isNumber()) {
+            try {
+                return el.getAsBigDecimal().longValueExact();
+            } catch (ArithmeticException | NumberFormatException e) {
+                // not a whole number, or too large
+            }
+        }
+        throw new HttpUtil.BadRequestException("Field '" + field + "' must be a whole number");
+    }
+
+    /** The value of a query parameter; {@code null} if it is missing. Repeated ones: the last in canonical order. */
+    protected static String queryParameter(HttpExchange ex, String name) {
+        // The canonical query is the form the signature covers: the raw one can be rewritten
+        // without breaking the signature (%68istory=5, or the order of repeated keys).
+        String value = null;
+        for (String param : RequestSigning.canonicalQuery(ex.getRequestURI().getRawQuery()).split("&")) {
+            int eq = param.indexOf('=');
+            if (eq > 0 && param.substring(0, eq).equals(name)) value = URLDecoder.decode(param.substring(eq + 1), StandardCharsets.UTF_8);
+        }
+        return value;
     }
 
     protected static boolean optBoolean(JsonObject body, String field, boolean fallback) throws HttpUtil.BadRequestException {

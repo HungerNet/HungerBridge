@@ -2,12 +2,13 @@ package com.hungerbridge.common.stream;
 
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Per-client queue between {@link LogDistributor} (any thread) and the client's writer
+ * Per-client queue between an {@link EventLog} (any thread) and the client's writer
  * thread. Offering never blocks; a full queue disconnects the client ({@link #overflowed()}),
  * which then resumes from its last event id instead of silently missing events.
  *
@@ -29,12 +30,15 @@ public final class StreamConnection implements AutoCloseable {
     static final Object KEEPALIVE = new Object();
     private static final Object CLOSED = new Object();
 
-    private final LogDistributor distributor;
+    private final EventLog<?> distributor;
     private final String owner;
     private final BlockingQueue<Object> queue = new ArrayBlockingQueue<>(QUEUE_SIZE + 1);
     private final AtomicLong queuedChars = new AtomicLong();
     private final AtomicBoolean active = new AtomicBoolean(true);
     private volatile boolean overflowed;
+    /** The writer is to stop once the queue is empty, see {@link #finish}. */
+    private volatile boolean finishing;
+    private final CountDownLatch finished = new CountDownLatch(1);
 
     private final Object writerLock = new Object();
     /** Guarded by {@link #writerLock}, which is never held while taking the distributor's lock. */
@@ -43,7 +47,7 @@ public final class StreamConnection implements AutoCloseable {
     private boolean writing;
     private long writeStarted;
 
-    StreamConnection(LogDistributor distributor, String owner) {
+    StreamConnection(EventLog<?> distributor, String owner) {
         this.distributor = distributor;
         this.owner = owner;
     }
@@ -53,8 +57,8 @@ public final class StreamConnection implements AutoCloseable {
     }
 
     void offer(Object item) {
-        if (!active.get()) return;
-        long chars = item instanceof LogEvent e ? e.weight() : 0L;
+        if (!active.get() || finishing) return;
+        long chars = item instanceof StreamEvent e ? e.weight() : 0L;
         if (queue.size() >= QUEUE_SIZE || queuedChars.addAndGet(chars) > MAX_QUEUED_CHARS || !queue.offer(item)) {
             overflowed = true;
             close();
@@ -62,13 +66,17 @@ public final class StreamConnection implements AutoCloseable {
     }
 
     /**
-     * Next item for the writer: a {@link LogEvent}, {@link #isKeepalive keepalive}, or
+     * Next item for the writer: a {@link StreamEvent}, {@link #isKeepalive keepalive}, or
      * {@code null} on timeout or when the connection is closed (check {@link #isActive()}).
      */
     public Object next(long timeout, TimeUnit unit) throws InterruptedException {
         Object item = queue.poll(timeout, unit);
-        if (item instanceof LogEvent e) queuedChars.addAndGet(-e.weight());
-        return item == CLOSED ? null : item;
+        if (item instanceof StreamEvent e) queuedChars.addAndGet(-e.weight());
+        if (item == CLOSED || item == null && finishing) {
+            close();
+            return null;
+        }
+        return item;
     }
 
     public static boolean isKeepalive(Object item) {
@@ -115,6 +123,7 @@ public final class StreamConnection implements AutoCloseable {
         }
         Thread.interrupted(); // close() may have interrupted a write that was just finishing
         writerAttached = false;
+        finished.countDown();
         distributor.writerFinished(this);
     }
 
@@ -128,6 +137,16 @@ public final class StreamConnection implements AutoCloseable {
             stuck = writing && System.nanoTime() - writeStarted > TimeUnit.SECONDS.toNanos(MAX_WRITE_SECONDS);
         }
         if (stuck) close();
+    }
+
+    /** Takes no more events, and ends the connection when the writer has sent those in the queue. */
+    void finish() {
+        finishing = true;
+        queue.offer(CLOSED); // wakes an idle writer; a full queue has an active one
+    }
+
+    void awaitFinished(long nanos) throws InterruptedException {
+        if (writerAttached) finished.await(nanos, TimeUnit.NANOSECONDS);
     }
 
     @Override

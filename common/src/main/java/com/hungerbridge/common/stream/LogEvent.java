@@ -15,13 +15,19 @@ import com.google.gson.JsonObject;
  * @param line      canonical plain-text rendering, see {@link com.hungerbridge.common.log.LineFormat}
  */
 public record LogEvent(long seq, long time, String level, String thread, String logger, String message,
-                       String throwable, String line) {
+                       String throwable, String line) implements StreamEvent {
 
-    /** Characters this event keeps in memory. */
-    long weight() {
+    @Override
+    public String type() {
+        return "log";
+    }
+
+    @Override
+    public long weight() {
         return (long) message.length() + line.length() + (throwable == null ? 0 : throwable.length()) + 64;
     }
 
+    @Override
     public JsonObject toJson() {
         JsonObject o = new JsonObject();
         o.addProperty("seq", seq);

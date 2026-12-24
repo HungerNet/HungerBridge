@@ -3,6 +3,7 @@ package com.hungerbridge.common;
 import com.hungerbridge.common.message.BridgeMessage;
 import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.TokenManager;
+import com.hungerbridge.common.testing.Nonces;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -12,7 +13,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Regression tests for fixed bugs (see PLAN.md §10). */
+/** Regression tests for fixed bugs. */
 public final class RegressionTest {
 
     @Test
@@ -20,7 +21,7 @@ public final class RegressionTest {
         // Protocol v2 removed the aliases; the names are now plain unknown nodes.
         List<String> nodes = Permissions.normalize(List.of("server.info", " player.list ", "world.read", "ping", "ping"));
         assertEquals(List.of("server.info", "player.list", "world.read", "ping"), nodes);
-        assertFalse(TokenManager.permissionMatches("server.meta", nodes));
+        assertFalse(Permissions.matches("server.meta", nodes));
         assertFalse(Permissions.isMeaningful("server.info"));
     }
 
@@ -63,9 +64,7 @@ public final class RegressionTest {
         for (int i = 0; i < 5; i++) {
             assertEquals(TokenManager.VerifyResult.BAD_SIGNATURE, tm.verifyHmacDetailed("t", ts, "nonce-x", "00", "GET", "/ping", "", 300));
         }
-        java.lang.reflect.Field f = TokenManager.class.getDeclaredField("nonceExpiries");
-        f.setAccessible(true);
-        assertTrue(((java.util.Map<?, ?>) f.get(tm)).isEmpty());
+        assertTrue(Nonces.expiries(tm).isEmpty());
     }
 
     @Test

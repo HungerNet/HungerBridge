@@ -400,7 +400,8 @@ def main() -> int:
         if not plugin:
             reloadChecks(server)
         env = dict(os.environ, HB_PICKUP_URL=createPickup(server, "ci-live"), HB_EXPECT_MC=args.minecraft,
-                   HB_EXPECT_PLATFORM=expectedPlatform(args.loader))
+                   HB_EXPECT_PLATFORM=expectedPlatform(args.loader),
+                   HB_OPENAPI=str(Path(__file__).resolve().parent.parent / "api" / "openapi.yaml"))
         result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "live", "tests/test_live.py"],
                                 cwd=args.hungerbridgepy, env=env)
         check(result.returncode == 0, "HungerBridgePy live suite")

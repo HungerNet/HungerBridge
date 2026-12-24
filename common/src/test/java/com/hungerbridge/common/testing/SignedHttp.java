@@ -3,6 +3,7 @@ package com.hungerbridge.common.testing;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.hungerbridge.common.security.RequestSigning;
 import com.hungerbridge.common.security.TokenManager;
 
 import java.io.IOException;
@@ -74,8 +75,8 @@ public final class SignedHttp {
     public Signed sign(String method, String path, String canonicalBody, long epochSeconds, String nonce) {
         String ts = Long.toString(epochSeconds);
         String n = nonce != null ? nonce : UUID.randomUUID().toString().replace("-", "");
-        String sts = TokenManager.canonicalRequest(method, path, ts, n, canonicalBody == null ? "" : canonicalBody);
-        return new Signed(tokenId, ts, n, TokenManager.hmacHex(key, sts));
+        String sts = RequestSigning.canonicalRequest(method, path, ts, n, canonicalBody == null ? "" : canonicalBody);
+        return new Signed(tokenId, ts, n, RequestSigning.hmacHex(key, sts));
     }
 
     private Signed signGet(String pathAndQuery) {
@@ -83,8 +84,8 @@ public final class SignedHttp {
         if (q < 0) return sign("GET", pathAndQuery, "");
         String ts = Long.toString(Instant.now().getEpochSecond());
         String nonce = UUID.randomUUID().toString().replace("-", "");
-        String sts = "GET\n" + pathAndQuery.substring(0, q) + "\n" + TokenManager.canonicalQuery(pathAndQuery.substring(q + 1)) + "\n" + ts + "\n" + nonce + "\n";
-        return new Signed(tokenId, ts, nonce, TokenManager.hmacHex(key, sts));
+        String sts = "GET\n" + pathAndQuery.substring(0, q) + "\n" + RequestSigning.canonicalQuery(pathAndQuery.substring(q + 1)) + "\n" + ts + "\n" + nonce + "\n";
+        return new Signed(tokenId, ts, nonce, RequestSigning.hmacHex(key, sts));
     }
 
     /** A request builder for {@code pathAndQuery} signed with version 2 if it has a query string. */

@@ -1,12 +1,15 @@
 package com.hungerbridge.common;
 
 import com.hungerbridge.common.log.MessageNormalizer;
+import com.hungerbridge.common.security.RequestSigning;
 import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.security.TokenManager.VerifyResult;
 import com.hungerbridge.common.stream.LogDistributor;
+import com.hungerbridge.common.stream.LogEvent;
 import com.hungerbridge.common.stream.StreamConnection;
 import com.hungerbridge.common.testing.FakeExecutor;
+import com.hungerbridge.common.testing.Nonces;
 import com.hungerbridge.common.testing.SignedHttp;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -69,7 +72,7 @@ public final class SecurityHardeningTest {
 
     private static String sign(TokenManager tokens, String text) {
         TokenManager.Token t = tokens.listTokens().get("a");
-        return TokenManager.hmacHex(tokens.deriveTokenKey(t.id, t.salt), text);
+        return RequestSigning.hmacHex(tokens.deriveTokenKey(t.id, t.salt), text);
     }
 
     /** Sends {@code request} from {@code source} and returns what arrives until the server closes or the timeout. */
@@ -297,19 +300,19 @@ public final class SecurityHardeningTest {
         TokenManager tokens = new TokenManager(d, null);
         TokenManager.Token t = tokens.createToken("a", List.of());
         String ts = String.valueOf(Instant.now().getEpochSecond());
-        String sig = sign(tokens, TokenManager.canonicalRequest("GET", "/ping", ts, "n1", ""));
+        String sig = sign(tokens, RequestSigning.canonicalRequest("GET", "/ping", ts, "n1", ""));
         assertEquals(VerifyResult.OK, tokens.verifyHmacDetailed("a", ts, "n1", sig, "GET", "/ping", "", 0L));
         TokenManager restarted = new TokenManager(d, null);
         assertEquals(VerifyResult.NONCE_REPLAY, restarted.verifyHmacDetailed("a", ts, "n1", sig, "GET", "/ping", "", 0L));
 
-        String sig2 = sign(tokens, TokenManager.canonicalRequest("GET", "/ping", ts, "n2", ""));
+        String sig2 = sign(tokens, RequestSigning.canonicalRequest("GET", "/ping", ts, "n2", ""));
         t.revoked = true;
         assertEquals(VerifyResult.REVOKED, tokens.verifyHmacDetailed("a", ts, "n2", sig2, "GET", "/ping", "", 0L));
         t.revoked = false;
         assertEquals(VerifyResult.OK, tokens.verifyHmacDetailed("a", ts, "n2", sig2, "GET", "/ping", "", 0L), "a refused request stores nothing");
 
         String big = "x".repeat(TokenManager.MAX_NONCE_LENGTH + 1);
-        String sig3 = sign(tokens, TokenManager.canonicalRequest("GET", "/ping", ts, big, ""));
+        String sig3 = sign(tokens, RequestSigning.canonicalRequest("GET", "/ping", ts, big, ""));
         assertNotEquals(VerifyResult.OK, tokens.verifyHmacDetailed("a", ts, big, sig3, "GET", "/ping", "", 0L));
     }
 
@@ -343,9 +346,7 @@ public final class SecurityHardeningTest {
                 SignedHttp.Signed captured = admin.sign("GET", "/ping", "");
                 assertEquals(200, admin.send("GET", "/ping", null, captured).status);
                 Thread.sleep(2100);
-                java.lang.reflect.Method sweep = TokenManager.class.getDeclaredMethod("sweepExpiredNonces");
-                sweep.setAccessible(true);
-                sweep.invoke(tm);
+                Nonces.sweep(tm);
                 assertEquals(401, admin.send("GET", "/ping", null, captured).status);
 
                 Files.writeString(dir.resolve("security.yaml"), LIMITS + "skew-seconds: " + wide + "\n");
@@ -402,15 +403,15 @@ public final class SecurityHardeningTest {
             text.append((char) c);
             expected.append(c < 0x20 || c > 0x7f ? String.format("\\u%04x", c) : String.valueOf((char) c));
         }
-        assertEquals("\"" + expected + "\"", TokenManager.canonicalizeJson(new com.google.gson.JsonPrimitive(text.toString())));
+        assertEquals("\"" + expected + "\"", RequestSigning.canonicalizeJson(new com.google.gson.JsonPrimitive(text.toString())));
     }
 
     @Test
     public void aSignedQueryCannotBeChanged() throws Exception {
-        assertEquals("", TokenManager.canonicalQuery(null));
-        assertEquals("b=x%20y&history=50", TokenManager.canonicalQuery("history=50&b=x%20y"));
-        assertEquals("a=1&a=2&c=&d=%2B%3D%C3%A9~", TokenManager.canonicalQuery("d=+=%c3%a9%7E&c&a=2&&a=1"));
-        assertThrows(IllegalArgumentException.class, () -> TokenManager.canonicalQuery("a=%zz"));
+        assertEquals("", RequestSigning.canonicalQuery(null));
+        assertEquals("b=x%20y&history=50", RequestSigning.canonicalQuery("history=50&b=x%20y"));
+        assertEquals("a=1&a=2&c=&d=%2B%3D%C3%A9~", RequestSigning.canonicalQuery("d=+=%c3%a9%7E&c&a=2&&a=1"));
+        assertThrows(IllegalArgumentException.class, () -> RequestSigning.canonicalQuery("a=%zz"));
 
         start(LIMITS, POLICIES);
         token("a", "admin");
@@ -670,7 +671,7 @@ public final class SecurityHardeningTest {
     public void theEventBufferHasAMemoryLimit() throws Exception {
         LogDistributor d = LogDistributor.get();
         for (int i = 0; i < 400; i++) d.publish(0L, "INFO", "t", "l", "y".repeat(1_000_000), null);
-        LogDistributor.Subscription sub = d.subscribe(LogDistributor.Resume.history(Integer.MAX_VALUE));
+        LogDistributor.Subscription<LogEvent> sub = d.subscribe(LogDistributor.Resume.history(Integer.MAX_VALUE));
         sub.connection().close();
         long chars = sub.replay().stream().mapToLong(e -> e.message().length() + e.line().length()).sum();
         assertTrue(chars > 1_000_000 && chars <= LogDistributor.MAX_RING_CHARS, "characters: " + chars);

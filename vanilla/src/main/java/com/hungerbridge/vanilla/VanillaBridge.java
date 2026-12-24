@@ -4,13 +4,23 @@ import com.hungerbridge.common.BridgeServer;
 import com.hungerbridge.common.CommandConstants;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Logger;
+import com.hungerbridge.common.events.GameEvents;
+import com.hungerbridge.common.events.GameEvents.LeaveReason;
 import com.hungerbridge.common.log.PlatformLogAppender;
+import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.security.TokenManager;
 import com.mojang.brigadier.CommandDispatcher;
+import net.minecraft.advancements.Advancement;
+import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.network.Connection;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
 
 import java.nio.file.Path;
 import java.util.function.Function;
@@ -50,6 +60,50 @@ public final class VanillaBridge {
         return ticks;
     }
 
+    // --- game events: the loader calls these on the server thread ---------------------------------
+
+    /** After {@code player} was added to the player list. */
+    public void playerJoined(ServerPlayer player) {
+        if (isRunning()) GameEvents.get().playerJoin(id(player), online(player));
+    }
+
+    /** Before {@code player} is removed from the player list. */
+    public void playerLeft(ServerPlayer player, Connection connection) {
+        if (!isRunning()) return;
+        DisconnectionDetails details = connection.getDisconnectionDetails();
+        // Minecraft stores none when the client just closes the connection.
+        LeaveReason reason = details == null ? LeaveReason.QUIT
+                : LeaveReason.of(details.reason().getContents() instanceof TranslatableContents text ? text.getKey() : null);
+        GameEvents.get().playerLeave(id(player), online(player) - 1, reason);
+    }
+
+    public void playerChatted(ServerPlayer player, String message) {
+        if (isRunning()) GameEvents.get().playerChat(id(player), message);
+    }
+
+    public void playerDied(ServerPlayer player) {
+        if (!isRunning()) return;
+        Player killer = player.getLastHurtByPlayer();
+        GameEvents.get().playerDeath(id(player), player.getCombatTracker().getDeathMessage().getString(),
+                killer == null ? null : id(killer));
+    }
+
+    /** {@code advancement} was just completed. Those that aren't shown to players (recipes) are left out. */
+    public void advancementEarned(ServerPlayer player, AdvancementHolder advancement) {
+        if (!isRunning() || advancement.value().display().isEmpty()) return;
+        String title = Advancement.name(advancement).getString(); // in square brackets
+        if (title.startsWith("[") && title.endsWith("]")) title = title.substring(1, title.length() - 1);
+        GameEvents.get().playerAdvancement(id(player), advancement.id().toString(), title);
+    }
+
+    static PlayerId id(Player player) {
+        return VanillaPlayers.id(player.nameAndId());
+    }
+
+    private static int online(ServerPlayer player) {
+        return player.level().getServer().getPlayerList().getPlayerCount();
+    }
+
     public boolean isRunning() {
         return bridgeServer != null;
     }
@@ -87,6 +141,7 @@ public final class VanillaBridge {
                 new VanillaCommandExecutor(server, ticks, dayTime), () -> server.halt(false));
         bridge.start();
         bridgeServer = bridge;
+        bridge.minecraftStarted();
         log.info("Enabled (" + platform + ", Minecraft " + config.getMinecraftVersion()
                 + ", HungerBridge " + config.getVersion() + ")");
     }
@@ -102,6 +157,7 @@ public final class VanillaBridge {
         BridgeServer bridge = bridgeServer;
         if (bridge != null) {
             log.info("Disabling");
+            bridge.minecraftStopping();
             bridge.stop();
             bridgeServer = null;
         }

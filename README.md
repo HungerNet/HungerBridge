@@ -2,8 +2,8 @@
 
 HungerBridge is a server-side **Paper / Purpur / Folia** plugin and **Fabric** / **NeoForge**
 mod that exposes a small, authenticated HTTP API for running console commands (with their output), writing
-to the server log, streaming the console and reading server, world and JVM metrics, without
-RCON.
+to the server log, streaming the console and game events (joins, chat, deaths, low TPS and more),
+managing players, and reading server, world and JVM metrics, without RCON.
 
 * Download: **[Modrinth](https://modrinth.com/project/hungerbridge)**. The same jar is attached to the
   [GitHub releases](https://github.com/HungerNet/HungerBridge/releases).
@@ -59,8 +59,9 @@ boot-tested in CI on a real server with that one jar (see [BUILDING.md](BUILDING
    client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<hex>")
    print(client.runCommand("list"))                  # output is returned, not printed on the console
    client.log("backup done", level="BACKUP", logger="NightlyBot")
-   for event in client.streamLogs(history=20):
-       print(event.line)
+   print(client.getStatus()["tps"])
+   for event in client.streamEvents(["player_join", "player_leave"]):
+       print(event.type, event.player)
    ```
 
    Later runs use the token directly:
@@ -85,7 +86,7 @@ HungerBridge writes its own messages as the `HungerBridge` logger, so every load
 logger. On Fabric (vanilla console layout):
 
 ```text
-[10:53:54] [Server thread/INFO]: [HungerBridge] HTTP API listening on 127.0.0.1:1913 (protocol v2, 21 endpoints)
+[10:53:54] [Server thread/INFO]: [HungerBridge] HTTP API listening on 127.0.0.1:1913 (protocol v2, 30 endpoints)
 [10:53:54] [CustomThread/CUSTOMLEVEL]: [CustomLogger] example message
 ```
 
@@ -106,7 +107,9 @@ port: 1913
 bind-address: 127.0.0.1   # the API is not encrypted; see "Remote access"
 debug: false              # HMAC diagnostics in the log (level HBDEBUG); never in production
 players:
-  max-list: 50            # cap on names returned by /players/list
+  max-list: 50            # cap on names returned by /players/list and /server/status
+events:
+  tps-alert-threshold: 15 # tps_alert event when the 1-minute TPS is lower; 0 = never
 ```
 
 `security.yaml` — `skew-seconds` (timestamp window, default 300), `rate-limits` (`per-ip`,
@@ -118,7 +121,11 @@ fixed and `/hb reload` is run, because a wrong guess could let everyone in.
 
 `policies.yaml` — named permission sets (see ENDPOINTS.md → *Permission nodes*). Nodes no
 endpoint checks are reported in the log at load time. Only policies in this file exist, and
-`default-expiry` must be a number of seconds. `server.run` is full control of the server; `server.*` includes neither it nor `server.stop`.
+`default-expiry` must be a number of seconds. `server.run` is full control of the server; `server.*` includes neither it nor `server.stop`,
+and `players.*` doesn't include kicking, banning, the whitelist or messages.
+A policy can also limit its tokens to certain addresses (`allowed-ips`), requests per second (`rate-limit`) and
+commands (`allowed-commands`), see ENDPOINTS.md → *Limits of a policy*. A mistake in one of them, or a setting that doesn't
+exist, makes the file invalid: at startup no policy exists then, and `/hb reload` changes nothing.
 
 `/hb reload` re-reads all three files, or changes nothing if one of them is invalid; `port` and `bind-address` changes need a restart
 (the log says so). Runtime files are created only when missing, edits are never
@@ -184,5 +191,9 @@ players, command blocks, data pack functions and other plugins can't use it.
 
 ## Building
 
-See [BUILDING.md](BUILDING.md). Design and status of the current modernization:
-[PLAN.md](PLAN.md); changes: [CHANGELOG.md](CHANGELOG.md).
+See [BUILDING.md](BUILDING.md). Changes: [CHANGELOG.md](CHANGELOG.md). Ideas for later:
+[docs/design](docs/design/README.md).
+
+## License
+
+[GPL-3.0](LICENSE)

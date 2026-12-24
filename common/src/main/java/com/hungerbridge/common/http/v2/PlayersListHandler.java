@@ -15,7 +15,7 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * GET /players/list → {@code count} (all online players), {@code max} (server slots) and
+ * GET /players/list → {@code count} (all online players, -1 if unavailable), {@code max} (server slots) and
  * {@code players} (names, capped at {@code players.max-list} from config.yaml).
  */
 public final class PlayersListHandler extends ApiHandler {
@@ -29,10 +29,15 @@ public final class PlayersListHandler extends ApiHandler {
 
     @Override
     protected void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-        List<String> names = executor.getOnlinePlayerNames();
-        int limit = Math.max(0, config.getPlayersMaxList());
-        JsonArray arr = new JsonArray();
-        for (int i = 0; i < names.size() && i < limit; i++) arr.add(names.get(i));
-        HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "count", names.size(), "max", executor.getMaxPlayers(), "players", arr));
+        List<String> names = executor.onlinePlayerNames();
+        HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "count", names == null ? -1 : names.size(), "max", executor.maxPlayers(),
+                "players", capped(names, config)));
+    }
+
+    /** At most {@code players.max-list} of the names. */
+    static JsonArray capped(List<String> names, Config config) {
+        JsonArray out = new JsonArray();
+        if (names != null) names.stream().limit(Math.max(0, config.getPlayersMaxList())).forEach(out::add);
+        return out;
     }
 }

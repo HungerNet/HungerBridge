@@ -5,6 +5,8 @@ carries `X-HungerBridge-Protocol: 2`; clients must reject other versions (Hunger
 raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python examples use
 [HungerBridgePy](https://github.com/HungerNet/HungerBridgePy) 2.x.
 
+[`api/openapi.yaml`](api/openapi.yaml) describes the same API for programs (OpenAPI 3.1).
+
 ## Conventions
 
 * JSON keys are `snake_case`.
@@ -15,14 +17,16 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 |---|---|---|
 | 400 | `bad_request` | body is not a JSON object or has more than 64 values or 8 levels, a field has the wrong type or an invalid value, a required field is missing |
 | 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported`, `query_not_signed` |
-| 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`) |
+| 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`), `ip_not_allowed_for_token` and `command_not_allowed` (the token's policy) |
 | 404 | `not_found` | unknown endpoint or pickup |
+| 404 | `player_not_found` / `player_not_online` | `/players/*` |
 | 405 | `method_not_allowed` | `Allow` header names the method |
 | 413 | `request_too_large` | body > 256 KiB |
 | 429 | `rate_limited` | `Retry-After` header (seconds) is always sent |
 | 500 | `internal_error` | |
 | 503 | `too_many_clients` / `unavailable` | stream limit (64, and 16 per token) reached / token manager not ready |
-| 504 | `command_timeout` | `/server/run`: the server thread did not run the command within 5 s (it may still run) |
+| 504 | `command_timeout` | `/server/run`: the command did not finish within 5 s; `not_run` (the server thread never got to it, and it will not run later) or `still_running` (its result is unknown) |
+| 504 | `server_timeout` | `/players/*`: the same, with the same reasons |
 
 ## Authentication (HMAC-SHA256)
 
@@ -59,7 +63,7 @@ query string, so a version 1 request that has one is refused (`query_not_signed`
 `security.yaml` refuses version 1.
 
 Checks, in order: per-address rate limit → endpoint and method → credentials present → body →
-timestamp within `skew-seconds` (default 300) → token + signature → per-token rate limit →
+timestamp within `skew-seconds` (default 300) → token + signature → address allowed by the policy → per-token rate limit →
 revocation / expiry → nonce not seen before (only requests that got this far are recorded) →
 permission node. Golden test vectors: `common/src/test/resources/protocol-vectors.json`
 (shared with HungerBridgePy).
@@ -77,19 +81,51 @@ client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<h
 
 ### Permission nodes
 
-`server.ping`, `server.meta`, `server.run`, `server.stop`, `server.log`, `server.stream`,
-`players.list`, `world.tps`, `world.mspt`, `world.time`, `world.weather`, `world.chunks`,
-`world.entities`, `system.uptime`, `system.cpu`, `system.memory`, `system.gc`,
-`system.threads`, `system.network`. Wildcards: `server.*`, `world.*`, `system.*`, `*`.
-`server.*` does not include `server.run` and `server.stop`: only their own name or `*` grants them.
-`/auth/check` needs no node.
+`server.ping`, `server.meta`, `server.status`, `server.run`, `server.stop`, `server.log`,
+`server.stream`, `events.read`, `events.chat`, `events.audit`, `players.list`, `players.info`,
+`players.kick`, `players.ban`, `players.whitelist`, `players.message`, `world.tps`,
+`world.mspt`, `world.time`, `world.weather`, `world.chunks`, `world.entities`,
+`system.uptime`, `system.cpu`, `system.memory`, `system.gc`, `system.threads`,
+`system.network`. Wildcards: `server.*`, `events.*`, `players.*`, `world.*`, `system.*`, `*`.
+
+`server.*` does not include `server.run` and `server.stop`, and `players.*` does not include
+`players.kick`, `players.ban`, `players.whitelist` and `players.message`: only their own name
+or `*` grants them. `/auth/check` needs no node.
+
+### Limits of a policy
+
+All optional, in `policies.yaml`:
+
+```yaml
+policies:
+  - id: discord-bot
+    permissions: ["server.run", "players.list", "events.read"]
+    allowed-ips: [203.0.113.7, 10.0.1.0/24]
+    rate-limit: {burst: 30, rps: 10}
+    allowed-commands: [list, say, whitelist]
+```
+
+* `allowed-ips`: where its tokens may connect from. It applies in addition to `ips` in
+  `security.yaml`, so an address must pass both. An empty list admits nobody.
+* `rate-limit`: replaces `per-token` of `security.yaml` for its tokens. Each token has its own bucket.
+* `allowed-commands`: what its tokens may run through `/server/run`. An empty list allows nothing.
+  * Only the command's name counts, in any case, with or without `/`. Its arguments are not checked:
+    `whitelist` allows `whitelist off` too.
+  * A name means Minecraft's own command (`list` is also `minecraft:list`). For the command of a plugin
+    with a prefix, list it with the prefix (`essentials:home`).
+  * `execute`, `function`, `return`, `schedule` and `debug` can't be listed because they run other
+    commands. `setblock`, `fill`, `clone`, `data`, `summon`, `give`, `loot`, `item` and `place` can create command
+    blocks or other things that run commands: list them only for tokens you trust with every command. The same goes
+    for `op`, and for plugin commands that run others, such as `sudo`.
+
+A mistake in one of these settings, or a setting that doesn't exist, makes `policies.yaml` invalid.
 
 ### Rate limits
 
 Token buckets from `security.yaml`, each applied once per request. `per-ip` (an IPv6 /64 counts
 as one address) comes first and covers every request, unknown endpoints included; `/pickup`
 has `pickup` in addition. `per-token` applies after the signature check, so nobody can use up
-another token's requests. A throttled request has no side effect and can be retried.
+another token's requests; a policy can set its own (above). A throttled request has no side effect and can be retried.
 
 ---
 
@@ -98,22 +134,31 @@ another token's requests. A throttled request has no side effect and can be retr
 | Endpoint | Node | Response fields | HungerBridgePy |
 |---|---|---|---|
 | `GET /ping` | `server.ping` | `server_time` (epoch ms) | `isOk()`, `getServerTime()`, `getPing()` |
-| `GET /auth/check` | — | `token_id`, `policy_id`, `permissions` (effective), `expiry` (unix s, 0 = never) | `getTokenInfo()` |
+| `GET /auth/check` | — | `token_id`, `policy_id`, `permissions` (effective), `expiry` (unix s, 0 = never), `allowed_ips` (null = no limit), `rate_limit` (`burst`, `rps`), `allowed_commands` (null = all) | `getTokenInfo()` |
 | `GET /server/meta` | `server.meta` | `platform` (`paper`/`folia`/`fabric`/`neoforge`), `minecraft_version`, `bridge_version`, `port`, `protocol_version`, `auth_versions` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
+| `GET /server/status` | `server.status` | `tps`, `tps_1m`, `tps_5m`, `tps_15m`, `mspt`, `players_online`, `players_max`, `players` (names, capped by `players.max-list`), `heap_used_bytes`, `heap_committed_bytes`, `heap_max_bytes`, `process_used_bytes`, `uptime_ms` | `getStatus()` |
 | `POST /server/run` | `server.run` | `output` (feedback lines) | `runCommand(command, show_console=False)` |
 | `POST /server/log` | `server.log` | `message` (as logged, after normalization) | `log(message, level, thread, logger, normalize)` |
 | `POST /server/stop` | `server.stop` | `stopped` | `stopServer()` |
 | `GET /server/stream` | `server.stream` | SSE, see below | `streamLogs()`, `openStream()` |
+| `GET /server/events` | `events.read` | SSE, see below | `streamEvents()`, `openEventStream()` |
 | `GET /players/list` | `players.list` | `count` (online), `max` (slots), `players` (names, capped by `players.max-list`) | `getPlayers()`, `getPlayerCount()`, `getMaxPlayers()`, `getPlayerStats()` |
+| `GET /players/info?player=` | `players.info` | `name`, `uuid`, `online`, `op`, `whitelisted`, `ban`, and while online `gamemode`, `world`, `x`, `y`, `z`, `health`, `food`, `level`, `ping_ms` | `getPlayerInfo(player)` |
+| `POST /players/kick` | `players.kick` | `changed`, `player` | `kickPlayer(player, reason)` |
+| `POST /players/ban` | `players.ban` | `changed`, `player`, `expires` | `banPlayer(player, reason, duration)` |
+| `POST /players/pardon` | `players.ban` | `changed`, `player` | `pardonPlayer(player)` |
+| `GET /players/whitelist` | `players.whitelist` | `enabled`, `players` (`name`, `uuid`) | `getWhitelist()` |
+| `POST /players/whitelist` | `players.whitelist` | `changed`, `player` | `whitelistAdd(player)`, `whitelistRemove(player)`, `setWhitelist(enabled)` |
+| `POST /players/message` | `players.message` | `changed`, `player` | `messagePlayer(player, message)` |
 | `GET /world/tps` | `world.tps` | `tps`, `tps_1m`, `tps_5m`, `tps_15m` | `getTPS(window)`, `getTPSStats()` |
 | `GET /world/mspt` | `world.mspt` | `mspt` | `getMSPT()` |
 | `GET /world/time` | `world.time` | `time` (tick of day 0–23999), `full_time`, `day`, `server_time` (epoch s) | `getWorldTime()`, `getWorldTimeInfo()` |
-| `GET /world/weather` | `world.weather` | `weather`: `clear`/`rain`/`thunder` | `getWorldWeather()` |
-| `GET /world/chunks` | `world.chunks` | `total`, `world`, `world_nether`, `world_the_end` (+ other dimensions) | `getLoadedChunks()` |
+| `GET /world/weather` | `world.weather` | `weather`: `clear`/`rain`/`thunder`/`unknown` | `getWorldWeather()` |
+| `GET /world/chunks` | `world.chunks` | `total`, `world`, `world_nether`, `world_the_end` (+ every other world by name) | `getLoadedChunks()` |
 | `GET /world/entities` | `world.entities` | same keys | `getLoadedEntities()` |
 | `GET /system/uptime` | `system.uptime` | `uptime_ms` | `getUptime()` |
 | `GET /system/cpu` | `system.cpu` | `cpu_load` (process, 0–1), `processors` | `getCPUStats()` |
-| `GET /system/memory` | `system.memory` | `heap_*_bytes`, `nonheap_*_bytes` (`nonheap_max_bytes` null when unbounded), `jvm_*_bytes`, `process_used_bytes`, `process_virtual_bytes` | `getMemoryStats(unit)` |
+| `GET /system/memory` | `system.memory` | `heap_*_bytes`, `nonheap_*_bytes` (`nonheap_max_bytes` null when unbounded), `jvm_*_bytes`, `process_used_bytes`, `process_virtual_bytes` (Linux; 0 elsewhere) | `getMemoryStats(unit)` |
 | `GET /system/gc` | `system.gc` | `gc_type`, `gc_count`, `gc_time_ms`, `last_gc_pause_ms`, `avg_gc_pause_ms` | `getGCStats()` |
 | `GET /system/threads` | `system.threads` | `current`, `peak`, `daemon` | `getThreadStats()` |
 | `GET /system/network` | `system.network` | `bytes_in_per_sec`, `bytes_out_per_sec`, `total_bytes_in`, `total_bytes_out` (Linux, loopback excluded; 0 elsewhere) | `getNetworkStats()` |
@@ -121,7 +166,8 @@ another token's requests. A throttled request has no side effect and can be retr
 
 Notes: dimension keys are by environment (the overworld is always `world`); a world that
 could not be sampled reports `-1`. TPS on Folia is the TPS of the region owning the
-overworld spawn. Unavailable metrics report `-1`.
+overworld spawn. Unavailable metrics report `-1` (weather: `unknown`), also when the server hangs and
+doesn't answer within 2 s.
 
 ### `POST /server/run`
 
@@ -145,7 +191,46 @@ on the console's `CommandSourceStack`):
 
 Effects the game logs by itself are not feedback and are logged either way (for example the
 chat broadcast of `/say`). Operators are not sent `[Server: …]` admin notices for bridge
-commands. A timeout is a 504 `command_timeout`.
+commands.
+
+A command that did not finish within 5 s is a 504 `command_timeout`. With `reason: "not_run"` the server
+never got to it and won't run it later, so it is safe to try again. With `"still_running"` it is running.
+
+A token whose policy has `allowed-commands` gets a 403 with `reason: "command_not_allowed"` for
+any other command.
+
+### `/players/*`
+
+`player` is a name (in any case) or a UUID with dashes, and `reason` and `message` are plain text of
+1–256 characters: colour codes and JSON in them are shown as they are.
+
+```json
+GET /players/info?player=steve
+→ { "ok": true, "name": "Steve", "uuid": "8667ba71-b85a-4004-af54-457a9734eed7", "online": true, "op": false,
+    "whitelisted": true, "ban": null, "gamemode": "survival", "world": "world", "x": 12.5, "y": 64.0,
+    "z": -3.1, "health": 20.0, "food": 18, "level": 7, "ping_ms": 42 }
+
+POST /players/kick       { "player": "Steve", "reason": "Restarting soon" }
+POST /players/ban        { "player": "Steve", "reason": "Spam", "duration_seconds": 86400 }
+→ { "ok": true, "changed": true, "player": { "name": "Steve", "uuid": "…" }, "expires": 1763736834 }
+POST /players/pardon     { "player": "Steve" }
+POST /players/whitelist  { "action": "add", "player": "Steve" }      add, remove, on or off
+POST /players/message    { "player": "Steve", "message": "Hello" }
+→ { "ok": true, "changed": true, "player": { "name": "Steve", "uuid": "…" } }
+```
+
+* `changed: false` means it was so already (banned, not banned, on the whitelist...), which is not an error.
+  Banning a player who is banned already keeps the existing ban, with its reason and `expires`.
+* `kick` and `message` need an online player (404 `player_not_online`).
+* `ban`: without `duration_seconds` the ban is permanent (`expires: 0`). `ban` in `/players/info` is null or has
+  `reason`, `source`, `created` and `expires` (epoch seconds).
+* From `gamemode` on, the fields of `/players/info` are null while the player is offline. `world` is a key of `/world/chunks`.
+* Names of offline players are looked up on this server only: players who joined, and its ban list and whitelist. Mojang
+  is never asked. Any other name is a 404 `player_not_found`. To ban or whitelist someone who never
+  joined, add their `uuid`: `{ "action": "add", "player": "Alex", "uuid": "…" }`. In offline mode the name is enough.
+* Where the whitelist is enforced (`enforce-whitelist` in `server.properties`), turning it on and removing a player
+  disconnects those who aren't on it, as with Minecraft's command.
+* On Paper in online mode, a player who never joined is whitelisted by UUID only, so `name` in the whitelist is null and removing them takes the UUID.
 
 ### `POST /server/log`
 
@@ -226,6 +311,43 @@ data: {"epoch":"9f1c2b7a","seq":41,"replayed":1,"gap":false}
 ```python
 for event in client.streamLogs(history=50):          # reconnects and resumes by default
     print(event.level, event.logger, event.message)
+```
+
+### `GET /server/events` (Server-Sent Events)
+
+What happens in the game, as typed events. It works like `/server/stream`: the same start points
+(`Last-Event-ID`, `?history=`), the same `ready` event and keepalives, the last 1000 events are kept, and the same rules
+for slow clients and revoked tokens. The SSE field `event` is the type.
+
+`?types=player_join,player_leave` selects types; without it the stream has every type the token may see.
+Both parameters need signature version 2.
+
+```
+id: 9f1c2b7a.12
+event: player_join
+data: {"seq":12,"time":1763650434123,"type":"player_join","player":{"name":"Steve","uuid":"8667ba71-…"},"online":3}
+```
+
+| Type | Fields besides `seq`, `time` (epoch ms) and `type` | When |
+|---|---|---|
+| `server_started` | `platform`, `minecraft_version` | Minecraft has started |
+| `server_stopping` | `reason`: `api` (`/server/stop`) or `unknown` | the server begins to stop; the stream ends right after |
+| `player_join` | `player`, `online` (players including this one) | |
+| `player_leave` | `player`, `online` (without this one), `reason`: `quit`, `kick`, `ban`, `timeout` or `unknown` (connection error) | |
+| `player_chat` | `player`, `message` as typed | needs `events.chat`; not for `/say`, `/me` and `/msg` |
+| `player_death` | `player`, `message` (in English, null if there is none), `killer` (a player or null) | |
+| `player_advancement` | `player`, `advancement` (id), `title` (in English) | an advancement was completed; recipes are left out |
+| `tps_alert` | `state`: `degraded` or `recovered`, `tps_1m` (-1 = the server doesn't answer), `threshold` | `tps_1m` was below `events.tps-alert-threshold` (`config.yaml`, default 15) three times in a row, 10 s apart; or again at least 1 above it |
+| `command_executed` | `token_id`, `command` (passkeys redacted) | needs `events.audit`; a token runs a command through `/server/run` |
+| `player_action` | `token_id`, `action` (`kick`, `ban`, `pardon`, `whitelist_add`, `whitelist_remove`, `whitelist_on`, `whitelist_off`, `message`), `player` (null for `on`/`off`), `changed` | needs `events.audit`; a token used `/players/*` |
+
+`player` and `killer` are `{"name", "uuid"}`. Asking for a type the token has no permission for is a 403, and for one
+that doesn't exist a 400. More types may be added: ignore those you don't know. `replayed` in `ready` counts what
+was sent, so other types can account for gaps in `seq`; only `gap: true` means that events were lost.
+
+```python
+for event in client.streamEvents(["player_join", "player_leave"]):
+    print(event.type, event.data["player"]["name"])
 ```
 
 ## Removed in protocol v2

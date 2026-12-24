@@ -1,6 +1,7 @@
 package com.hungerbridge.common;
 
 import com.hungerbridge.common.security.IpMatcher;
+import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.error.YAMLException;
@@ -30,6 +31,7 @@ public final class Config {
 
     private volatile int playersMaxList;
     private volatile boolean debug;
+    private volatile double tpsAlertThreshold;
     private volatile SecurityConfig security = SecurityConfig.refuseEveryone();
     private volatile TokensConfig tokensConfig = TokensConfig.empty();
 
@@ -111,6 +113,8 @@ public final class Config {
         debug = Boolean.parseBoolean(String.valueOf(main.getOrDefault("debug", false)));
         Object players = main.get("players");
         playersMaxList = players instanceof Map<?, ?> p && p.get("max-list") instanceof Number n ? n.intValue() : 50;
+        Object events = main.get("events");
+        tpsAlertThreshold = events instanceof Map<?, ?> e && e.get("tps-alert-threshold") instanceof Number n ? n.doubleValue() : 15.0;
         configureTokenManager();
     }
 
@@ -176,8 +180,10 @@ public final class Config {
     public String getBindAddress() { return bindAddress; }
     public int getPlayersMaxList() { return playersMaxList; }
     public boolean isDebug() { return debug; }
+    /** 0 = no alerts. */
+    public double getTpsAlertThreshold() { return tpsAlertThreshold; }
     public SecurityConfig getSecurity() { return security; }
-    public TokenManager.RateLimitSettings getRateLimitSettings() { return security.rateLimits(); }
+    public RateLimits getRateLimitSettings() { return security.rateLimits(); }
     public TokensConfig getTokensConfig() { return tokensConfig; }
 
     public String getPlatform() { return platform; }

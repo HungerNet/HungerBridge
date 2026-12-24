@@ -1,17 +1,22 @@
 package com.hungerbridge.common;
 
+import com.hungerbridge.common.events.GameEvents;
+import com.hungerbridge.common.events.TpsWatcher;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.http.RequestState;
 import com.hungerbridge.common.http.v2.AuthCheckHandler;
+import com.hungerbridge.common.http.v2.EventsHandler;
 import com.hungerbridge.common.http.v2.LogHandler;
 import com.hungerbridge.common.http.v2.MetaHandler;
 import com.hungerbridge.common.http.v2.NotFoundHandler;
 import com.hungerbridge.common.http.v2.PickupHandler;
 import com.hungerbridge.common.http.v2.PingHandler;
+import com.hungerbridge.common.http.v2.PlayerHandlers;
 import com.hungerbridge.common.http.v2.PlayersListHandler;
 import com.hungerbridge.common.http.v2.RunHandler;
 import com.hungerbridge.common.http.v2.ServerStopHandler;
+import com.hungerbridge.common.http.v2.StatusHandler;
 import com.hungerbridge.common.http.v2.StreamHandler;
 import com.hungerbridge.common.http.v2.SystemHandlers;
 import com.hungerbridge.common.http.v2.WorldHandlers;
@@ -67,6 +72,9 @@ public final class BridgeServer {
      */
     private static final String MAX_REQUEST_SECONDS = "10";
 
+    /** How long {@link #stop} waits for the event streams to send their last events. */
+    private static final long STREAM_FLUSH_MS = 500L;
+
     private final Path configDir;
     private final Config config;
     private final Logger logger;
@@ -76,6 +84,8 @@ public final class BridgeServer {
     private HttpServer server;
     private ThreadPoolExecutor pool;
     private ScheduledExecutorService auditTimer;
+    private ScheduledExecutorService tpsTimer;
+    private volatile boolean stopRequested;
 
     public BridgeServer(Path configDir, Config config, Logger logger, CommandExecutor executor) {
         this(configDir, config, logger, executor, null);
@@ -117,19 +127,11 @@ public final class BridgeServer {
         HttpUtil.resetRateLimits();
         AuditLogger.start(logger);
 
+        List<ApiHandler> api = handlers();
+        Map<String, List<ApiHandler>> byPath = new LinkedHashMap<>();
+        for (ApiHandler h : api) byPath.computeIfAbsent(h.path(), path -> new ArrayList<>()).add(h);
         Map<String, HttpHandler> routes = new LinkedHashMap<>();
-        List<ApiHandler> api = new ArrayList<>();
-        api.add(new PingHandler(config, logger));
-        api.add(new AuthCheckHandler(config, logger));
-        api.add(new RunHandler(config, logger, executor));
-        api.add(new ServerStopHandler(config, logger, this::stopMinecraftServer));
-        api.add(new LogHandler(config, logger));
-        api.add(new MetaHandler(config, logger, this::getPort));
-        api.add(new StreamHandler(config, logger));
-        api.add(new PlayersListHandler(config, logger, executor));
-        api.addAll(SystemHandlers.all(config, logger));
-        api.addAll(WorldHandlers.all(config, logger, executor));
-        for (ApiHandler h : api) routes.put(h.path(), h);
+        byPath.forEach((path, handlers) -> routes.put(path, ApiHandler.route(handlers)));
         routes.put("/pickup", new PickupHandler(config));
         routes.put("/", new NotFoundHandler(config));
 
@@ -148,10 +150,36 @@ public final class BridgeServer {
         });
         auditTimer.scheduleAtFixedRate(AuditLogger::endMinute, 1, 1, TimeUnit.MINUTES);
         server.start();
+        tpsTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "HungerBridge-TpsWatcher");
+            t.setDaemon(true);
+            return t;
+        });
+        TpsWatcher watcher = new TpsWatcher();
+        tpsTimer.scheduleWithFixedDelay(() -> watchTps(watcher), TpsWatcher.INTERVAL_SECONDS, TpsWatcher.INTERVAL_SECONDS, TimeUnit.SECONDS);
         if (logger != null) {
-            logger.info("HTTP API listening on " + bindAddress + ":" + getPort() + " (protocol v" + PROTOCOL_VERSION + ", " + (routes.size() - 1) + " endpoints)");
+            logger.info("HTTP API listening on " + bindAddress + ":" + getPort() + " (protocol v" + PROTOCOL_VERSION + ", " + (api.size() + 1) + " endpoints)");
         }
         warnAboutExposure(server.getAddress());
+    }
+
+    /** Every endpoint with a signature; {@code /pickup/{id}} is the only one without. */
+    List<ApiHandler> handlers() {
+        List<ApiHandler> api = new ArrayList<>();
+        api.add(new PingHandler(config, logger));
+        api.add(new AuthCheckHandler(config, logger));
+        api.add(new RunHandler(config, logger, executor));
+        api.add(new ServerStopHandler(config, logger, this::stopMinecraftServer));
+        api.add(new LogHandler(config, logger));
+        api.add(new MetaHandler(config, logger, this::getPort));
+        api.add(new StatusHandler(config, logger, executor));
+        api.add(new StreamHandler(config, logger));
+        api.add(new EventsHandler(config, logger));
+        api.add(new PlayersListHandler(config, logger, executor));
+        api.addAll(PlayerHandlers.all(config, logger, executor.players()));
+        api.addAll(SystemHandlers.all(config, logger));
+        api.addAll(WorldHandlers.all(config, logger, executor));
+        return api;
     }
 
     /**
@@ -171,12 +199,37 @@ public final class BridgeServer {
                 + " reverse proxy with TLS, a VPN or an SSH tunnel in front of it, and let a firewall admit only the clients you know");
     }
 
+    /** An exception would end the timer. */
+    private void watchTps(TpsWatcher watcher) {
+        try {
+            watcher.sample(executor.performance().tps1m(), config.getTpsAlertThreshold());
+        } catch (RuntimeException e) {
+            if (logger != null) logger.warn("Could not check the TPS: " + e);
+        }
+    }
+
+    /** The platform calls this once Minecraft has started. */
+    public void minecraftStarted() {
+        GameEvents.get().serverStarted(config.getPlatform(), config.getMinecraftVersion());
+    }
+
+    /** The platform calls this when Minecraft begins to stop, before {@link #stop}. */
+    public void minecraftStopping() {
+        GameEvents.get().serverStopping(stopRequested ? "api" : "unknown");
+    }
+
     /** Actual bound port (differs from config when the configured port is 0). */
     public synchronized int getPort() {
         return server != null ? server.getAddress().getPort() : config.getPort();
     }
 
     public synchronized void stop() {
+        if (tpsTimer != null) {
+            tpsTimer.shutdownNow();
+            tpsTimer = null;
+        }
+        // Clients should see server_stopping and what came before it.
+        GameEvents.get().finish(STREAM_FLUSH_MS);
         LogDistributor.get().close();
         if (server != null) {
             server.stop(0);
@@ -201,6 +254,7 @@ public final class BridgeServer {
 
     public void stopMinecraftServer() {
         if (minecraftStopHandler != null) {
+            stopRequested = true;
             minecraftStopHandler.run();
         }
     }

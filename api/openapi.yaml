@@ -1,0 +1,908 @@
+# The HungerBridge HTTP API (protocol v2) for programs; ENDPOINTS.md explains it to people.
+#
+# Checked, so that it stays true:
+#   * common's ApiSpecTest: every endpoint, its method, permission and event types are here and
+#     in ENDPOINTS.md, and nothing else is.
+#   * HungerBridgePy's live suite (HB_OPENAPI=<this file>): every response a real server gives
+#     has exactly the fields described here.
+#
+# Fields may be added within protocol v2: clients must ignore those they don't know.
+openapi: 3.1.0
+info:
+  title: HungerBridge
+  version: "2"
+  summary: Authenticated HTTP API of a Minecraft server
+  license:
+    name: GPL-3.0-only
+    identifier: GPL-3.0-only
+servers:
+  - url: http://127.0.0.1:1913
+security:
+  - hmac: []
+
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Is the server there
+      x-permission: server.ping
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, server_time]
+                properties:
+                  ok: { const: true }
+                  server_time: { type: integer, description: epoch milliseconds }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth/check:
+    get:
+      operationId: checkAuth
+      summary: The token of this request and what it may do
+      x-permission: null
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token_id, policy_id, permissions, expiry, allowed_ips, rate_limit, allowed_commands]
+                properties:
+                  ok: { const: true }
+                  token_id: { type: string }
+                  policy_id: { type: [string, "null"] }
+                  permissions: { type: array, items: { type: string } }
+                  expiry: { type: integer, description: "epoch seconds, 0 = never" }
+                  allowed_ips:
+                    type: [array, "null"]
+                    items: { type: string }
+                    description: Where the policy lets its tokens connect from; null = anywhere the server allows
+                  rate_limit:
+                    type: object
+                    description: The limit for this token; 0 = none
+                    required: [burst, rps]
+                    properties:
+                      burst: { type: integer }
+                      rps: { type: integer }
+                  allowed_commands:
+                    type: [array, "null"]
+                    items: { type: string }
+                    description: What /server/run accepts; null = everything
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/meta:
+    get:
+      operationId: getMeta
+      summary: Platform and versions
+      x-permission: server.meta
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, platform, minecraft_version, bridge_version, port, protocol_version, auth_versions]
+                properties:
+                  ok: { const: true }
+                  platform: { type: string, description: "paper, folia, fabric or neoforge" }
+                  minecraft_version: { type: string }
+                  bridge_version: { type: string }
+                  port: { type: integer }
+                  protocol_version: { const: 2 }
+                  auth_versions: { type: array, items: { type: integer } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/status:
+    get:
+      operationId: getStatus
+      summary: Performance, players, memory and uptime in one request
+      x-permission: server.status
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, tps, tps_1m, tps_5m, tps_15m, mspt, players_online, players_max, players,
+                           heap_used_bytes, heap_committed_bytes, heap_max_bytes, process_used_bytes, uptime_ms]
+                properties:
+                  ok: { const: true }
+                  tps: { $ref: "#/components/schemas/Tps" }
+                  tps_1m: { $ref: "#/components/schemas/Tps" }
+                  tps_5m: { $ref: "#/components/schemas/Tps" }
+                  tps_15m: { $ref: "#/components/schemas/Tps" }
+                  mspt: { type: number, minimum: -1, description: "milliseconds per tick, -1 = unavailable" }
+                  players_online: { type: integer, minimum: -1, description: "-1 = unavailable" }
+                  players_max: { type: integer }
+                  players: { type: array, items: { type: string }, description: "names, at most players.max-list" }
+                  heap_used_bytes: { type: integer }
+                  heap_committed_bytes: { type: integer }
+                  heap_max_bytes: { type: integer }
+                  process_used_bytes: { type: integer, description: "Linux only, 0 elsewhere" }
+                  uptime_ms: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/run:
+    post:
+      operationId: runCommand
+      summary: Run a console command and get its output
+      x-permission: server.run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command]
+              properties:
+                command: { type: string, minLength: 1, maxLength: 32500 }
+                show_console: { type: boolean, default: false }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, output]
+                properties:
+                  ok: { const: true }
+                  output: { type: array, items: { type: string } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/log:
+    post:
+      operationId: log
+      summary: Write a line to the server log
+      x-permission: server.log
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, maxLength: 32768 }
+                level: { type: string, default: INFO, pattern: "^[A-Za-z][A-Za-z0-9_]{0,31}$" }
+                thread: { type: string, default: HungerBridge, minLength: 1, maxLength: 64 }
+                logger: { type: string, default: HungerBridge, minLength: 1, maxLength: 64 }
+                normalize: { type: boolean, default: false }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok: { const: true }
+                  message: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/stop:
+    post:
+      operationId: stopServer
+      summary: Stop the Minecraft server
+      x-permission: server.stop
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, stopped]
+                properties:
+                  ok: { const: true }
+                  stopped: { type: boolean }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/stream:
+    get:
+      operationId: streamLog
+      summary: The console as Server-Sent Events
+      x-permission: server.stream
+      parameters:
+        - $ref: "#/components/parameters/History"
+        - $ref: "#/components/parameters/LastEventId"
+      responses:
+        "200":
+          description: "log events, and one ready event after the replay"
+          content:
+            text/event-stream:
+              x-events:
+                log:
+                  type: object
+                  required: [seq, time, level, thread, logger, message, line]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer, description: epoch milliseconds }
+                    level: { type: string }
+                    thread: { type: string }
+                    logger: { type: string }
+                    message: { type: string }
+                    throwable: { type: string }
+                    line: { type: string }
+                ready: { $ref: "#/components/schemas/Ready" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/events:
+    get:
+      operationId: streamEvents
+      summary: What happens in the game as Server-Sent Events
+      x-permission: events.read
+      parameters:
+        - name: types
+          in: query
+          description: Comma-separated event types; default is all that the token may see
+          schema: { type: string }
+        - $ref: "#/components/parameters/History"
+        - $ref: "#/components/parameters/LastEventId"
+      responses:
+        "200":
+          description: "one event per type below, and one ready event after the replay"
+          content:
+            text/event-stream:
+              x-event-permissions:
+                player_chat: events.chat
+                command_executed: events.audit
+                player_action: events.audit
+              x-events:
+                server_started:
+                  type: object
+                  required: [seq, time, type, platform, minecraft_version]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: server_started }
+                    platform: { type: string }
+                    minecraft_version: { type: string }
+                server_stopping:
+                  type: object
+                  required: [seq, time, type, reason]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: server_stopping }
+                    reason: { enum: [api, unknown] }
+                player_join:
+                  type: object
+                  required: [seq, time, type, player, online]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: player_join }
+                    player: { $ref: "#/components/schemas/Player" }
+                    online: { type: integer }
+                player_leave:
+                  type: object
+                  required: [seq, time, type, player, online, reason]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: player_leave }
+                    player: { $ref: "#/components/schemas/Player" }
+                    online: { type: integer }
+                    reason: { enum: [quit, kick, ban, timeout, unknown] }
+                player_chat:
+                  type: object
+                  required: [seq, time, type, player, message]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: player_chat }
+                    player: { $ref: "#/components/schemas/Player" }
+                    message: { type: string }
+                player_death:
+                  type: object
+                  required: [seq, time, type, player, message, killer]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: player_death }
+                    player: { $ref: "#/components/schemas/Player" }
+                    message: { type: [string, "null"] }
+                    killer:
+                      oneOf:
+                        - $ref: "#/components/schemas/Player"
+                        - type: "null"
+                player_advancement:
+                  type: object
+                  required: [seq, time, type, player, advancement, title]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: player_advancement }
+                    player: { $ref: "#/components/schemas/Player" }
+                    advancement: { type: string }
+                    title: { type: string }
+                tps_alert:
+                  type: object
+                  required: [seq, time, type, state, tps_1m, threshold]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: tps_alert }
+                    state: { enum: [degraded, recovered] }
+                    tps_1m: { $ref: "#/components/schemas/Tps" }
+                    threshold: { type: number }
+                command_executed:
+                  type: object
+                  required: [seq, time, type, token_id, command]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: command_executed }
+                    token_id: { type: string }
+                    command: { type: string }
+                player_action:
+                  type: object
+                  required: [seq, time, type, token_id, action, player, changed]
+                  properties:
+                    seq: { type: integer }
+                    time: { type: integer }
+                    type: { const: player_action }
+                    token_id: { type: string }
+                    action: { enum: [kick, ban, pardon, whitelist_add, whitelist_remove, whitelist_on, whitelist_off, message] }
+                    player:
+                      oneOf:
+                        - $ref: "#/components/schemas/Player"
+                        - type: "null"
+                    changed: { type: boolean }
+                ready: { $ref: "#/components/schemas/Ready" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/list:
+    get:
+      operationId: listPlayers
+      summary: Who is online
+      x-permission: players.list
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, count, max, players]
+                properties:
+                  ok: { const: true }
+                  count: { type: integer, minimum: -1, description: "-1 = unavailable" }
+                  max: { type: integer }
+                  players: { type: array, items: { type: string }, description: "names, at most players.max-list" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/info:
+    get:
+      operationId: getPlayer
+      summary: One player, online or known to this server
+      x-permission: players.info
+      parameters:
+        - name: player
+          in: query
+          required: true
+          description: name (in any case) or UUID
+          schema: { type: string }
+      responses:
+        "200":
+          description: "OK; the fields from gamemode on are null while the player is offline"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, name, uuid, online, op, whitelisted, ban, gamemode, world, x, y, z, health, food, level, ping_ms]
+                properties:
+                  ok: { const: true }
+                  name: { type: [string, "null"] }
+                  uuid: { type: string, format: uuid }
+                  online: { type: boolean }
+                  op: { type: boolean }
+                  whitelisted: { type: boolean }
+                  ban:
+                    type: [object, "null"]
+                    required: [reason, source, created, expires]
+                    properties:
+                      reason: { type: [string, "null"] }
+                      source: { type: [string, "null"] }
+                      created: { type: integer, description: epoch seconds }
+                      expires: { type: integer, description: "epoch seconds, 0 = never" }
+                  gamemode: { enum: [survival, creative, adventure, spectator, null] }
+                  world: { type: [string, "null"], description: a key of /world/chunks }
+                  x: { type: [number, "null"] }
+                  y: { type: [number, "null"] }
+                  z: { type: [number, "null"] }
+                  health: { type: [number, "null"] }
+                  food: { type: [integer, "null"] }
+                  level: { type: [integer, "null"] }
+                  ping_ms: { type: [integer, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/kick:
+    post:
+      operationId: kickPlayer
+      summary: Disconnect a player
+      x-permission: players.kick
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [player]
+              properties:
+                player: { type: string, description: name or UUID }
+                reason: { $ref: "#/components/schemas/Text" }
+      responses:
+        "200": { $ref: "#/components/responses/PlayerChanged" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/ban:
+    post:
+      operationId: banPlayer
+      summary: Ban and disconnect a player
+      x-permission: players.ban
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [player]
+              properties:
+                player: { type: string, description: name or UUID }
+                uuid: { $ref: "#/components/schemas/NewPlayerUuid" }
+                reason: { $ref: "#/components/schemas/Text" }
+                duration_seconds: { type: integer, minimum: 1, description: default is a permanent ban }
+      responses:
+        "200":
+          description: "OK; changed is false if the player was banned already, and that ban stays as it is"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, changed, player, expires]
+                properties:
+                  ok: { const: true }
+                  changed: { type: boolean }
+                  player: { $ref: "#/components/schemas/Player" }
+                  expires: { type: integer, description: "epoch seconds, 0 = never" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/pardon:
+    post:
+      operationId: pardonPlayer
+      summary: Lift a ban
+      x-permission: players.ban
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [player]
+              properties:
+                player: { type: string, description: name or UUID }
+      responses:
+        "200": { $ref: "#/components/responses/PlayerChanged" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/whitelist:
+    get:
+      operationId: getWhitelist
+      summary: The whitelist
+      x-permission: players.whitelist
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, enabled, players]
+                properties:
+                  ok: { const: true }
+                  enabled: { type: boolean }
+                  players: { type: array, items: { $ref: "#/components/schemas/Player" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: changeWhitelist
+      summary: Add or remove a player, or turn the whitelist on or off
+      x-permission: players.whitelist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { enum: [add, remove, "on", "off"] }
+                player: { type: string, description: "name or UUID, for add and remove" }
+                uuid: { $ref: "#/components/schemas/NewPlayerUuid" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, changed]
+                properties:
+                  ok: { const: true }
+                  changed: { type: boolean }
+                  player: { $ref: "#/components/schemas/Player" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/message:
+    post:
+      operationId: messagePlayer
+      summary: Show a text to one player
+      x-permission: players.message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [player, message]
+              properties:
+                player: { type: string, description: name or UUID }
+                message: { $ref: "#/components/schemas/Text" }
+      responses:
+        "200": { $ref: "#/components/responses/PlayerChanged" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /world/tps:
+    get:
+      operationId: getTps
+      summary: Ticks per second
+      x-permission: world.tps
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, tps, tps_1m, tps_5m, tps_15m]
+                properties:
+                  ok: { const: true }
+                  tps: { $ref: "#/components/schemas/Tps" }
+                  tps_1m: { $ref: "#/components/schemas/Tps" }
+                  tps_5m: { $ref: "#/components/schemas/Tps" }
+                  tps_15m: { $ref: "#/components/schemas/Tps" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /world/mspt:
+    get:
+      operationId: getMspt
+      summary: Milliseconds per tick
+      x-permission: world.mspt
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, mspt]
+                properties:
+                  ok: { const: true }
+                  mspt: { type: number, minimum: -1, description: "-1 = unavailable" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /world/time:
+    get:
+      operationId: getWorldTime
+      summary: Time in the overworld
+      x-permission: world.time
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, time, full_time, day, server_time]
+                properties:
+                  ok: { const: true }
+                  time: { type: integer, minimum: -1, maximum: 23999 }
+                  full_time: { type: integer }
+                  day: { type: integer }
+                  server_time: { type: integer, description: epoch seconds }
+        default: { $ref: "#/components/responses/Error" }
+
+  /world/weather:
+    get:
+      operationId: getWeather
+      summary: Weather in the overworld
+      x-permission: world.weather
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, weather]
+                properties:
+                  ok: { const: true }
+                  weather: { enum: [clear, rain, thunder, unknown] }
+        default: { $ref: "#/components/responses/Error" }
+
+  /world/chunks:
+    get:
+      operationId: getChunks
+      summary: Loaded chunks per world
+      x-permission: world.chunks
+      responses:
+        "200": { $ref: "#/components/responses/CountPerWorld" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /world/entities:
+    get:
+      operationId: getEntities
+      summary: Entities per world
+      x-permission: world.entities
+      responses:
+        "200": { $ref: "#/components/responses/CountPerWorld" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /system/uptime:
+    get:
+      operationId: getUptime
+      summary: How long the server process has been running
+      x-permission: system.uptime
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, uptime_ms]
+                properties:
+                  ok: { const: true }
+                  uptime_ms: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /system/cpu:
+    get:
+      operationId: getCpu
+      summary: CPU load of the server process
+      x-permission: system.cpu
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, cpu_load, processors]
+                properties:
+                  ok: { const: true }
+                  cpu_load: { type: number, minimum: -1, maximum: 1 }
+                  processors: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /system/memory:
+    get:
+      operationId: getMemory
+      summary: Memory of the JVM and the process
+      x-permission: system.memory
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, heap_used_bytes, heap_committed_bytes, heap_max_bytes, nonheap_used_bytes, nonheap_committed_bytes,
+                           nonheap_max_bytes, jvm_used_bytes, jvm_committed_bytes, jvm_max_bytes, process_used_bytes, process_virtual_bytes]
+                properties:
+                  ok: { const: true }
+                  heap_used_bytes: { type: integer }
+                  heap_committed_bytes: { type: integer }
+                  heap_max_bytes: { type: integer }
+                  nonheap_used_bytes: { type: integer }
+                  nonheap_committed_bytes: { type: integer }
+                  nonheap_max_bytes: { type: [integer, "null"], description: null = unbounded }
+                  jvm_used_bytes: { type: integer }
+                  jvm_committed_bytes: { type: integer }
+                  jvm_max_bytes: { type: integer }
+                  process_used_bytes: { type: integer, description: "Linux only, 0 elsewhere" }
+                  process_virtual_bytes: { type: integer, description: "Linux only, 0 elsewhere" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /system/gc:
+    get:
+      operationId: getGc
+      summary: Garbage collections
+      x-permission: system.gc
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, gc_type, gc_count, gc_time_ms, last_gc_pause_ms, avg_gc_pause_ms]
+                properties:
+                  ok: { const: true }
+                  gc_type: { type: string }
+                  gc_count: { type: integer }
+                  gc_time_ms: { type: integer }
+                  last_gc_pause_ms: { type: integer }
+                  avg_gc_pause_ms: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /system/threads:
+    get:
+      operationId: getThreads
+      summary: Threads of the server process
+      x-permission: system.threads
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, current, peak, daemon]
+                properties:
+                  ok: { const: true }
+                  current: { type: integer }
+                  peak: { type: integer }
+                  daemon: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /system/network:
+    get:
+      operationId: getNetwork
+      summary: Network traffic of the machine
+      x-permission: system.network
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, bytes_in_per_sec, bytes_out_per_sec, total_bytes_in, total_bytes_out]
+                properties:
+                  ok: { const: true }
+                  bytes_in_per_sec: { type: integer }
+                  bytes_out_per_sec: { type: integer }
+                  total_bytes_in: { type: integer }
+                  total_bytes_out: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
+  /pickup/{id}:
+    get:
+      operationId: redeemPickup
+      summary: Get a token's secret, once
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: passkey
+          in: query
+          description: Or as the header X-Pickup-Passkey
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token_id, token_secret]
+                properties:
+                  ok: { const: true }
+                  token_id: { type: string }
+                  token_secret: { type: string, pattern: "^[0-9a-f]{64}$" }
+        default: { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    hmac:
+      type: apiKey
+      in: header
+      name: X-Auth-Signature
+      description: >
+        HMAC-SHA256 over the request, together with X-Auth-Id, X-Auth-Timestamp, X-Auth-Nonce and,
+        for a request with a query string, X-Auth-Version. See ENDPOINTS.md, "Authentication".
+
+  parameters:
+    History:
+      name: history
+      in: query
+      description: How many of the newest events to replay, or all
+      schema: { type: string, default: "0" }
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      description: Resume after this event; takes precedence over history
+      schema: { type: string }
+
+  responses:
+    Error:
+      description: Not done
+      headers:
+        Retry-After:
+          description: Seconds, with 429
+          schema: { type: integer }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, error, message]
+            properties:
+              ok: { const: false }
+              error:
+                enum: [bad_request, unauthorized, forbidden, not_found, player_not_found, player_not_online, method_not_allowed,
+                       request_too_large, rate_limited, internal_error, too_many_clients, unavailable, command_timeout, server_timeout]
+              message: { type: string }
+              reason: { type: string }
+    PlayerChanged:
+      description: "OK; changed is false if there was nothing to do"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, changed, player]
+            properties:
+              ok: { const: true }
+              changed: { type: boolean }
+              player: { $ref: "#/components/schemas/Player" }
+    CountPerWorld:
+      description: "OK; -1 = unavailable"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, total, world, world_nether, world_the_end]
+            properties:
+              ok: { const: true }
+              total: { type: integer, minimum: -1 }
+              world: { type: integer, minimum: -1 }
+              world_nether: { type: integer, minimum: -1 }
+              world_the_end: { type: integer, minimum: -1 }
+            additionalProperties: { type: integer, minimum: -1, description: other worlds by name }
+
+  schemas:
+    Tps: { type: number, minimum: -1, maximum: 20, description: "-1 = unavailable" }
+    Text: { type: string, minLength: 1, maxLength: 256, description: plain text }
+    NewPlayerUuid:
+      type: string
+      format: uuid
+      description: The player's UUID, for a name this server has never seen (it does not ask Mojang)
+    Player:
+      type: object
+      required: [name, uuid]
+      properties:
+        name: { type: [string, "null"], description: null if the server knows only the UUID }
+        uuid: { type: string, format: uuid }
+    Ready:
+      type: object
+      required: [epoch, seq, replayed, gap]
+      properties:
+        epoch: { type: string, description: changes when the server restarts }
+        seq: { type: integer }
+        replayed: { type: integer }
+        gap: { type: boolean, description: events after Last-Event-ID were lost }

@@ -4,15 +4,26 @@
 # permissions. default-expiry is a number of seconds, 0 = never.
 #
 # Permission nodes checked by the API:
-#   server.ping  server.meta  server.run  server.stop  server.log  server.stream
-#   players.list
+#   server.ping  server.meta  server.status  server.run  server.stop  server.log  server.stream
+#   events.read  events.chat (what players say)  events.audit (what tokens do)
+#   players.list  players.info  players.kick  players.ban  players.whitelist  players.message
 #   world.tps  world.mspt  world.time  world.weather  world.chunks  world.entities
 #   system.uptime  system.cpu  system.memory  system.gc  system.threads  system.network
-# Wildcards: "world.*", "system.*", "server.*" and "*" (everything).
+# Wildcards: "world.*", "system.*", "server.*", "events.*", "players.*" and "*" (everything).
 # server.run runs any console command, so it includes server.stop and op:
 # give it only to clients that may do everything. "server.*" does not include
-# server.run and server.stop; they must be listed by name.
+# server.run and server.stop, and "players.*" not kick, ban, whitelist and message;
+# they must be listed by name.
 # /auth/check is available to every valid token.
+#
+# A policy can also limit its tokens (all optional):
+#   allowed-ips: [203.0.113.7, 10.0.1.0/24]   where they may connect from, in addition
+#                                             to "ips" in security.yaml
+#   rate-limit: {burst: 30, rps: 10}          instead of "per-token" in security.yaml
+#   allowed-commands: [list, say, whitelist]  what server.run may run, with any arguments
+# execute, function, return, schedule and debug can't be allowed because they run other
+# commands. setblock, fill, clone, data, summon, give, loot, item and place can create command
+# blocks: allow them, or op, only for clients that may do everything.
 #
 # Operators who want unrestricted access must add "*" explicitly, e.g.:
 #   - id: admin

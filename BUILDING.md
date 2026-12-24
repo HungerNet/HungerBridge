@@ -26,6 +26,7 @@ fabric/
 neoforge/
   neoforge.mods.toml    root NeoForge mod "hungerbridge" (no code; nests the runtime below)
   src/main              runtime for every supported Minecraft version (events only, no mixins)
+api/openapi.yaml        the HTTP API for programs, compared with the code and real responses by tests
 autogen/HungerBridge/   config templates bundled into the jar; copied only when missing
 ci/                     boot_test.py (real servers), publish_modrinth.py (releases)
 ```
@@ -137,14 +138,25 @@ off the console, that `show_console=True` echoes it, and that
 loader's console line with `[CustomLogger]`. Then it runs HungerBridgePy's live suite
 (`tests/test_live.py`): authentication (replay, clock skew, tampering), every endpoint,
 command feedback, suppression observed through the stream, custom loggers, normalization,
-stream resume after a disconnect, error handling and rate limiting.
+stream resume after a disconnect, player management, error handling and rate limiting. With
+`HB_OPENAPI`, which the boot test sets, every response and stream event must match `api/openapi.yaml` exactly.
 
 Without a Minecraft server, use the standalone bridge:
 
 ```bash
 ./gradlew :common:standaloneBridge -Phb.commonOnly -Phb.standalone.port=19130   # prints PICKUP_URL=...
-HB_PICKUP_URL=... HB_EXPECT_PLATFORM=standalone pytest -m live tests/test_live.py   # in HungerBridgePy
+HB_PICKUP_URL=... HB_EXPECT_PLATFORM=standalone HB_OPENAPI=../HungerBridge/api/openapi.yaml pytest -m live tests/test_live.py   # in HungerBridgePy
 ```
+
+## Adding an endpoint or an event
+
+1. Write the handler and add it to `BridgeServer#handlers`; a new permission node goes into `Permissions.KNOWN`.
+2. Describe it in `api/openapi.yaml` and `ENDPOINTS.md`. `ApiSpecTest` fails until both match the code.
+3. Add the client method and a case in `tests/test_live.py` to HungerBridgePy. The live suite fails for an endpoint in
+   the spec that no test calls.
+
+A new event type goes into `GameEvent.Type`, the spec's `x-events` and the table in `ENDPOINTS.md`, and is published
+from `paper/PaperEventListener`, the Fabric mixins and `HungerBridgeNeoForge`.
 
 ## Adding a Minecraft version
 

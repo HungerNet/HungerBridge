@@ -30,8 +30,8 @@ public final class LogDistributorTest {
         return log.publish(System.currentTimeMillis(), "INFO", "test", "Test", message, null);
     }
 
-    private LogDistributor.Subscription subscribe(LogDistributor.Resume resume) throws Exception {
-        LogDistributor.Subscription s = log.subscribe(resume);
+    private LogDistributor.Subscription<LogEvent> subscribe(LogDistributor.Resume resume) throws Exception {
+        LogDistributor.Subscription<LogEvent> s = log.subscribe(resume);
         open.add(s.connection());
         return s;
     }
@@ -60,7 +60,7 @@ public final class LogDistributorTest {
         publish("h1");
         publish("h2");
         publish("h3");
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.history(2));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.history(2));
         assertEquals(List.of("h2", "h3"), s.replay().stream().map(LogEvent::message).toList());
         assertFalse(s.gap());
         assertEquals(log.lastSeq(), s.seq());
@@ -73,7 +73,7 @@ public final class LogDistributorTest {
         LogEvent seen = publish("seen");
         publish("missed-1");
         publish("missed-1"); // identical lines are distinct events (v1 de-duplicated them by text)
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.after(log.epoch(), seen.seq()));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.after(log.epoch(), seen.seq()));
         assertEquals(List.of("missed-1", "missed-1"), s.replay().stream().map(LogEvent::message).toList());
         assertFalse(s.gap());
         assertTrue(subscribe(LogDistributor.Resume.after(log.epoch(), log.lastSeq())).replay().isEmpty());
@@ -83,7 +83,7 @@ public final class LogDistributorTest {
     public void resumeBeyondTheRingReportsAGap() throws Exception {
         LogEvent old = publish("old");
         for (int i = 0; i < LogDistributor.RING_SIZE + 5; i++) publish("filler " + i);
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.after(log.epoch(), old.seq()));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.after(log.epoch(), old.seq()));
         assertTrue(s.gap());
         assertEquals(LogDistributor.RING_SIZE, s.replay().size());
     }
@@ -91,7 +91,7 @@ public final class LogDistributorTest {
     @Test
     public void anotherEpochReplaysEverythingBuffered() throws Exception {
         publish("after restart");
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.after("00000000", 5));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.after("00000000", 5));
         assertFalse(s.replay().isEmpty());
         assertEquals("after restart", s.replay().get(s.replay().size() - 1).message());
     }
@@ -107,7 +107,7 @@ public final class LogDistributorTest {
         writer.start();
         go.countDown();
         Thread.sleep(1);
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.history(LogDistributor.Resume.ALL));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.history(LogDistributor.Resume.ALL));
         writer.join();
         List<Long> seqs = new ArrayList<>(s.replay().stream().map(LogEvent::seq).toList());
         Object item;
@@ -122,7 +122,7 @@ public final class LogDistributorTest {
 
     @Test
     public void aClientThatFallsBehindIsDisconnectedNotThinned() throws Exception {
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.history(0));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.history(0));
         for (int i = 0; i <= StreamConnection.QUEUE_SIZE; i++) publish("flood " + i);
         assertFalse(s.connection().isActive());
         assertTrue(s.connection().overflowed());
@@ -131,7 +131,7 @@ public final class LogDistributorTest {
 
     @Test
     public void liveDeliveryKeepsOrder() throws Exception {
-        LogDistributor.Subscription s = subscribe(LogDistributor.Resume.history(0));
+        LogDistributor.Subscription<LogEvent> s = subscribe(LogDistributor.Resume.history(0));
         publish("a");
         publish("b");
         assertEquals(List.of("a", "b"), drain(s.connection(), 2));

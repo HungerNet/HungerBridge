@@ -110,7 +110,7 @@ public final class LogFormatTest {
 
         assertEquals(BridgeMessage.error("Unknown policy: nope"),
                 CommonCommandHandler.handle(server, new String[] {"token", "create", "x", "nope"}).get(1));
-        assertEquals(BridgeMessage.error("A token with id bot already exists or is waiting for pickup"),
+        assertEquals(BridgeMessage.error("A token with id bot already exists"),
                 CommonCommandHandler.handle(server, new String[] {"token", "create", "bot", "admin"}).get(1));
         List<BridgeMessage> listed = CommonCommandHandler.handle(server, new String[] {"token", "list"});
         assertEquals(BridgeMessage.header("Tokens (1)"), listed.get(0));

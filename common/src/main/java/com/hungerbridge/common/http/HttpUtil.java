@@ -7,8 +7,11 @@ import com.google.gson.stream.JsonReader;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
 import com.hungerbridge.common.SecurityConfig;
+import com.hungerbridge.common.TokensConfig;
 import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.Permissions;
+import com.hungerbridge.common.security.RateLimits;
+import com.hungerbridge.common.security.RequestSigning;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
 
@@ -107,16 +110,16 @@ public final class HttpUtil {
      * must be short and hard to vary (an address, an <i>authenticated</i> token): every id
      * takes memory until it has been idle for a while.
      */
-    private static long consume(String kind, String id, TokenManager.BucketConfig cfg) {
-        if (cfg == null || cfg.burst <= 0 || cfg.rps <= 0 || id == null) return 0L;
+    private static long consume(String kind, String id, RateLimits.Bucket cfg) {
+        if (cfg == null || cfg.burst() <= 0 || cfg.rps() <= 0 || id == null) return 0L;
         long now = System.nanoTime();
         long last = LAST_SWEEP.get();
         if (now - last > BUCKET_SWEEP_NANOS && LAST_SWEEP.compareAndSet(last, now)) {
             BUCKETS.values().removeIf(b -> now - b.lastUsedNanos > BUCKET_IDLE_NANOS);
         }
         // settings are part of the key so a config reload takes effect immediately
-        String key = kind + ':' + id + ':' + cfg.burst + '/' + cfg.rps;
-        return BUCKETS.computeIfAbsent(key, k -> new TokenBucket(cfg.burst, cfg.rps)).tryConsume();
+        String key = kind + ':' + id + ':' + cfg.burst() + '/' + cfg.rps();
+        return BUCKETS.computeIfAbsent(key, k -> new TokenBucket(cfg.burst(), cfg.rps())).tryConsume();
     }
 
     /** Clears all rate-limit state (tests, config reload). */
@@ -172,14 +175,14 @@ public final class HttpUtil {
      * Writes the 429 response itself; returns {@code true} if the request may proceed.
      */
     public static boolean allowAddress(HttpExchange ex, Config config) throws IOException {
-        TokenManager.RateLimitSettings s = config == null ? null : config.getRateLimitSettings();
-        return s == null || allow(ex, consume("ip", IpMatcher.client(remoteIp(ex)), s.perIp));
+        RateLimits s = config == null ? null : config.getRateLimitSettings();
+        return s == null || allow(ex, consume("ip", IpMatcher.client(remoteIp(ex)), s.perIp()));
     }
 
     /** The additional limit of {@code /pickup}; like {@link #allowAddress}. */
     public static boolean allowPickup(HttpExchange ex, Config config) throws IOException {
-        TokenManager.RateLimitSettings s = config == null ? null : config.getRateLimitSettings();
-        return s == null || allow(ex, consume("pickup", IpMatcher.client(remoteIp(ex)), s.pickup));
+        RateLimits s = config == null ? null : config.getRateLimitSettings();
+        return s == null || allow(ex, consume("pickup", IpMatcher.client(remoteIp(ex)), s.pickup()));
     }
 
     private static boolean allow(HttpExchange ex, long wait) throws IOException {
@@ -228,7 +231,8 @@ public final class HttpUtil {
      * the already parsed JSON body (null for GET). Does not write a response; see
      * {@link #writeAuthFailure}.
      *
-     * <p>The per-token limit applies <i>after</i> the signature check, so that nobody can use up
+     * <p>What the token's policy says about addresses and requests counts only now that its name
+     * is proven. The per-token limit applies <i>after</i> the signature check, so that nobody can use up
      * a token's requests by naming it, and <i>before</i> the nonce is stored, so that a
      * throttled request can be retried unchanged.
      */
@@ -253,16 +257,18 @@ public final class HttpUtil {
             if (rawQuery != null && !rawQuery.isEmpty()) return AuthResult.fail(401, "unauthorized", "query_not_signed");
         } else {
             try {
-                query = TokenManager.canonicalQuery(rawQuery) + "\n";
+                query = RequestSigning.canonicalQuery(rawQuery) + "\n";
             } catch (IllegalArgumentException e) {
                 return AuthResult.fail(401, "unauthorized", "invalid_credentials");
             }
         }
         String signed = ex.getRequestMethod().toUpperCase(java.util.Locale.ROOT) + "\n" + path + "\n" + query + timestamp + "\n" + nonce + "\n"
-                + (body == null ? "" : TokenManager.canonicalizeJson(body));
+                + (body == null ? "" : RequestSigning.canonicalizeJson(body));
         TokenManager.VerifyResult vr = tm.verifySignature(tokenId, timestamp, nonce, signature, signed, 0L);
         if (vr == TokenManager.VerifyResult.OK) {
-            long wait = consume("token", tokenId, config.getRateLimitSettings().perToken);
+            TokensConfig.TokenPolicy policy = policy(tm.listTokens().get(tokenId), config);
+            if (policy != null && !policy.allowsAddress(remoteIp(ex))) return AuthResult.fail(403, "forbidden", "ip_not_allowed_for_token");
+            long wait = consume("token", tokenId, tokenRateLimit(policy, config));
             if (wait > 0L) {
                 AuthResult r = AuthResult.fail(429, "rate_limited", null);
                 r.retryAfterSeconds = wait;
@@ -306,7 +312,11 @@ public final class HttpUtil {
             writeRateLimited(ex, r.retryAfterSeconds);
             return;
         }
-        String message = r.status == 401 ? "Authentication required" : "Authentication unavailable";
+        String message = switch (r.status) {
+            case 401 -> "Authentication required";
+            case 403 -> "The token's policy does not allow this address";
+            default -> "Authentication unavailable";
+        };
         error(ex, r.status, r.error, message, null, r.reason);
     }
 
@@ -318,14 +328,22 @@ public final class HttpUtil {
     // Authorization
     // ------------------------------------------------------------------------------------
 
+    /** The policy of {@code token}; {@code null} if it has none, or one that doesn't exist. */
+    public static TokensConfig.TokenPolicy policy(TokenManager.Token token, Config config) {
+        return token == null || config == null || config.getTokensConfig() == null ? null : config.getTokensConfig().getPolicy(token.policyId);
+    }
+
+    /** The limit per token under {@code policy}, which may be null. */
+    public static RateLimits.Bucket tokenRateLimit(TokensConfig.TokenPolicy policy, Config config) {
+        return policy != null && policy.rateLimit != null ? policy.rateLimit : config.getRateLimitSettings().perToken();
+    }
+
     /** Token permissions + policy permissions. */
     public static List<String> mergedPermissions(TokenManager.Token token, Config config) {
         LinkedHashSet<String> perms = new LinkedHashSet<>();
         if (token != null && token.permissions != null) perms.addAll(token.permissions);
-        if (token != null && token.policyId != null && config != null && config.getTokensConfig() != null) {
-            var pol = config.getTokensConfig().getPolicy(token.policyId);
-            if (pol != null) perms.addAll(pol.permissions);
-        }
+        TokensConfig.TokenPolicy policy = policy(token, config);
+        if (policy != null) perms.addAll(policy.permissions);
         return Permissions.normalize(perms);
     }
 
@@ -343,21 +361,26 @@ public final class HttpUtil {
         if (token == null) return false;
         // Fully-qualified nodes only (must contain a dot).
         if (action == null || action.isBlank() || !action.contains(".")) return false;
-        return TokenManager.permissionMatches(action, mergedPermissions(token, config));
+        return Permissions.matches(action, mergedPermissions(token, config));
     }
 
     /**
      * A check to repeat while a request goes on for longer than its authentication should
      * count (streams): the token still has the same secret, is neither revoked nor expired, has
-     * {@code permission}, and the client's address is still allowed.
+     * {@code permission}, and the client's address is still allowed, by its policy too.
      */
     public static java.util.function.BooleanSupplier stillAuthorized(HttpExchange ex, Config config, String permission) {
         TokenManager.Token token = authToken(ex);
         String salt = token.salt;
         String ip = remoteIp(ex);
-        return () -> config.getTokenManager().isUsable(token.id, salt)
-                && TokenManager.permissionMatches(permission, mergedPermissions(token, config))
+        return () -> isUsableFrom(ip, token, salt, config)
+                && Permissions.matches(permission, mergedPermissions(token, config))
                 && config.isRemoteAllowed(ip);
+    }
+
+    private static boolean isUsableFrom(String ip, TokenManager.Token token, String salt, Config config) {
+        TokensConfig.TokenPolicy policy = policy(token, config);
+        return config.getTokenManager().isUsable(token.id, salt) && (policy == null || policy.allowsAddress(ip));
     }
 
     // ------------------------------------------------------------------------------------

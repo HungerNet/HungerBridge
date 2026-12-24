@@ -27,6 +27,11 @@ public final class HungerBridgeFabric implements DedicatedServerModInitializer {
         LOG.info("Loaded; the HTTP API starts with the server");
     }
 
+    /** For the mixins that report game events. */
+    public static VanillaBridge bridge() {
+        return BRIDGE;
+    }
+
     /** Called by the mixin around {@code MinecraftServer#tickChildren}. */
     public static void recordTick(long nanos) {
         BRIDGE.ticks().record(nanos);

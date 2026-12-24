@@ -3,11 +3,8 @@ package com.hungerbridge.paper.scheduler;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
-
-import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Future;
 
 /**
  * Folia: regionized multithreading. Never touches {@code BukkitScheduler} (it throws on
@@ -42,19 +39,7 @@ final class FoliaPlatformScheduler implements PlatformScheduler {
     }
 
     @Override
-    public <T> Future<T> submitGlobal(Callable<T> task) {
-        if (Bukkit.isGlobalTickThread()) return PlatformScheduler.callNow(task);
-        CompletableFuture<T> future = new CompletableFuture<>();
-        try {
-            Bukkit.getGlobalRegionScheduler().execute(plugin, () -> complete(future, task));
-        } catch (RuntimeException e) {
-            future.completeExceptionally(e);
-        }
-        return future;
-    }
-
-    @Override
-    public <T> Future<T> submitInWorld(World world, Callable<T> task) {
+    public void runInWorld(World world, Runnable task) {
         int chunkX;
         int chunkZ;
         try {
@@ -65,21 +50,15 @@ final class FoliaPlatformScheduler implements PlatformScheduler {
             chunkX = 0;
             chunkZ = 0;
         }
-        if (Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ)) return PlatformScheduler.callNow(task);
-        CompletableFuture<T> future = new CompletableFuture<>();
-        try {
-            Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, () -> complete(future, task));
-        } catch (RuntimeException e) {
-            future.completeExceptionally(e);
+        if (Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ)) {
+            task.run();
+        } else {
+            Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, task);
         }
-        return future;
     }
 
-    private static <T> void complete(CompletableFuture<T> future, Callable<T> task) {
-        try {
-            future.complete(task.call());
-        } catch (Throwable t) {
-            future.completeExceptionally(t);
-        }
+    @Override
+    public void runForPlayer(Player player, Runnable task, Runnable gone) {
+        if (!player.getScheduler().execute(plugin, task, gone, 1L)) gone.run();
     }
 }

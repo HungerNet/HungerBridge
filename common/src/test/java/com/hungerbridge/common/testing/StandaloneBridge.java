@@ -42,10 +42,12 @@ public final class StandaloneBridge {
         BridgeServer[] holder = new BridgeServer[1];
         holder[0] = new BridgeServer(dir, config, logger, executor, () -> new Thread(() -> {
             try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+            holder[0].minecraftStopping();
             holder[0].stop();
             System.exit(0);
         }, "standalone-stop").start());
         holder[0].start();
+        holder[0].minecraftStarted();
 
         TokenManager.IssueResult r = tm.issueTokenWithPickup("standalone-admin", 0L, null, 3600);
         tm.setTokenPolicyId(r.tokenId, "admin");

@@ -1,0 +1,55 @@
+package com.hungerbridge.common;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public final class ServerTaskTest {
+
+    @Test
+    public void whatTimedOutBeforeItStartedNeverRuns() {
+        // Regression: a stalled server ran commands later whose callers had been told they failed.
+        AtomicInteger runs = new AtomicInteger();
+        ServerTask<Integer> task = new ServerTask<>(runs::incrementAndGet);
+        ServerTimeoutException e = assertThrows(ServerTimeoutException.class, () -> task.await(20));
+        assertEquals("not_run", e.reason());
+        task.run(); // the server thread gets to it after all
+        assertEquals(0, runs.get());
+    }
+
+    @Test
+    public void whatIsRunningIsReportedAsSuch() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        ServerTask<String> task = new ServerTask<>(() -> {
+            started.countDown();
+            finish.await();
+            return "done";
+        });
+        Thread server = new Thread(task);
+        server.start();
+        started.await();
+        assertEquals("still_running", assertThrows(ServerTimeoutException.class, () -> task.await(20)).reason());
+        finish.countDown();
+        assertEquals("done", task.await(5_000));
+        server.join();
+    }
+
+    @Test
+    public void failuresReachTheCaller() {
+        ServerTask<String> task = new ServerTask<>(() -> {
+            throw new IllegalArgumentException("boom");
+        });
+        task.run();
+        assertEquals("boom", assertThrows(ExecutionException.class, () -> task.await(100)).getCause().getMessage());
+        assertEquals("fallback", task.awaitOr("fallback", 100));
+
+        ServerTask<String> refused = new ServerTask<>(() -> "never");
+        refused.fail(new IllegalStateException("stopping"));
+        assertThrows(ExecutionException.class, () -> refused.await(100));
+    }
+}

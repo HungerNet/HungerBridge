@@ -1,21 +1,22 @@
 package com.hungerbridge.paper;
 
 import com.hungerbridge.common.CommandExecutor;
-import com.hungerbridge.common.CommandTimeoutException;
+import com.hungerbridge.common.ServerTask;
+import com.hungerbridge.common.ServerTimeoutException;
+import com.hungerbridge.common.players.PlayerManager;
 import com.hungerbridge.paper.scheduler.PlatformScheduler;
 import org.bukkit.Bukkit;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.ToIntFunction;
 
 /**
@@ -26,15 +27,12 @@ import java.util.function.ToIntFunction;
  */
 public final class PaperCommandExecutor implements CommandExecutor {
 
-    /** Upper bound for reading a metric on a server thread. */
-    static final long METRIC_TIMEOUT_MS = 2_000L;
-
-    private final JavaPlugin plugin;
     private final PlatformScheduler scheduler;
+    private final PlayerManager players;
 
-    public PaperCommandExecutor(JavaPlugin plugin, PlatformScheduler scheduler) {
-        this.plugin = plugin;
+    public PaperCommandExecutor(PlatformScheduler scheduler) {
         this.scheduler = scheduler;
+        this.players = new PaperPlayers(scheduler);
     }
 
     // --- commands -------------------------------------------------------------------
@@ -47,7 +45,7 @@ public final class PaperCommandExecutor implements CommandExecutor {
      * the global region (Folia).
      */
     @Override
-    public List<String> run(String command, boolean showConsole) throws CommandTimeoutException {
+    public List<String> run(String command, boolean showConsole) throws ServerTimeoutException {
         List<String> lines = new ArrayList<>();
         CommandSender sender = Bukkit.createCommandSender(component -> {
             String text = PlainTextComponentSerializer.plainText().serialize(component);
@@ -59,12 +57,7 @@ public final class PaperCommandExecutor implements CommandExecutor {
         // Fabric's performPrefixedCommand accepts "/list" and "list"; Bukkit only the latter.
         String commandLine = command.startsWith("/") ? command.substring(1) : command;
         try {
-            scheduler.callGlobalOrThrow(() -> Bukkit.dispatchCommand(sender, commandLine), COMMAND_TIMEOUT_MS);
-        } catch (TimeoutException e) {
-            throw new CommandTimeoutException(command, COMMAND_TIMEOUT_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CommandTimeoutException(command, COMMAND_TIMEOUT_MS);
+            scheduler.submitGlobal(() -> Bukkit.dispatchCommand(sender, commandLine)).await(COMMAND_TIMEOUT_MS);
         } catch (ExecutionException e) {
             throw new IllegalStateException("Command failed: " + command, e.getCause());
         }
@@ -81,14 +74,25 @@ public final class PaperCommandExecutor implements CommandExecutor {
     }
 
     /**
-     * Server TPS array ({@code [1m, 5m, 15m]}). On Folia TPS is tracked per region, so the
-     * value is read from the region that owns the overworld spawn.
+     * On Folia, TPS and tick time are tracked per region, so they are read from the region that
+     * owns the overworld spawn.
      */
-    private double[] tpsArray() {
-        if (scheduler.isFolia()) {
-            return scheduler.callInWorld(overworld(), () -> Bukkit.getServer().getTPS(), null, METRIC_TIMEOUT_MS);
-        }
-        return scheduler.callGlobal(() -> Bukkit.getServer().getTPS(), null, METRIC_TIMEOUT_MS);
+    @Override
+    public Performance performance() {
+        World world = overworld();
+        if (world == null) return Performance.UNAVAILABLE;
+        return scheduler.submitInWorld(world, () -> {
+            double[] tps = Bukkit.getServer().getTPS(); // 1m, 5m, 15m
+            double mspt = Bukkit.getServer().getAverageTickTime();
+            boolean known = Double.isFinite(mspt) && mspt > 0.0;
+            double tps1m = tpsAt(tps, 0);
+            return new Performance(known ? clampTps(1000.0 / mspt) : tps1m, tps1m, tpsAt(tps, 1), tpsAt(tps, 2),
+                    known ? Math.round(mspt * 1000.0) / 1000.0 : -1.0);
+        }).awaitOr(Performance.UNAVAILABLE, METRIC_TIMEOUT_MS);
+    }
+
+    private static double tpsAt(double[] tps, int index) {
+        return tps == null || tps.length <= index ? -1.0 : clampTps(tps[index]);
     }
 
     private static double clampTps(double raw) {
@@ -96,67 +100,26 @@ public final class PaperCommandExecutor implements CommandExecutor {
         return Math.round(Math.min(20.0, raw) * 10.0) / 10.0;
     }
 
-    private double tpsAt(int index) {
-        double[] tps = tpsArray();
-        if (tps == null || tps.length <= index) return -1.0;
-        return clampTps(tps[index]);
-    }
-
-    @Override
-    public double getTps() {
-        double mspt = averageTickTime();
-        if (mspt <= 0.0) return tpsAt(0);
-        return clampTps(1000.0 / mspt);
-    }
-
-    @Override
-    public double getTps1m() {
-        return tpsAt(0);
-    }
-
-    @Override
-    public double getTps5m() {
-        return tpsAt(1);
-    }
-
-    @Override
-    public double getTps15m() {
-        return tpsAt(2);
-    }
-
-    private double averageTickTime() {
-        Double value = scheduler.isFolia()
-                ? scheduler.callInWorld(overworld(), () -> Bukkit.getServer().getAverageTickTime(), -1.0, METRIC_TIMEOUT_MS)
-                : scheduler.callGlobal(() -> Bukkit.getServer().getAverageTickTime(), -1.0, METRIC_TIMEOUT_MS);
-        return value != null && Double.isFinite(value) ? value : -1.0;
-    }
-
-    @Override
-    public double getTickTimeMs() {
-        double avg = averageTickTime();
-        return avg > 0.0 ? Math.round(avg * 1000.0) / 1000.0 : -1.0;
-    }
-
     // --- world state ------------------------------------------------------------------
 
     @Override
-    public String getWeather() {
+    public String weather() {
         World world = overworld();
-        if (world == null) return "clear";
-        return scheduler.callGlobal(() -> world.isThundering() ? "thunder" : world.hasStorm() ? "rain" : "clear", "clear", METRIC_TIMEOUT_MS);
+        if (world == null) return null;
+        return scheduler.submitGlobal(() -> world.isThundering() ? "thunder" : world.hasStorm() ? "rain" : "clear").awaitOr(null, METRIC_TIMEOUT_MS);
     }
 
     @Override
-    public long getWorldFullTime() {
+    public long worldFullTime() {
         World world = overworld();
         if (world == null) return -1L;
-        return scheduler.callGlobal(world::getFullTime, -1L, METRIC_TIMEOUT_MS);
+        return scheduler.submitGlobal(world::getFullTime).awaitOr(-1L, METRIC_TIMEOUT_MS);
     }
 
     // --- players ----------------------------------------------------------------------
 
     @Override
-    public List<String> getOnlinePlayerNames() {
+    public List<String> onlinePlayerNames() {
         // The online-player view is a concurrent snapshot on Paper and Folia.
         List<String> names = new ArrayList<>();
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -166,29 +129,35 @@ public final class PaperCommandExecutor implements CommandExecutor {
     }
 
     @Override
-    public int getMaxPlayers() {
+    public int maxPlayers() {
         return Bukkit.getMaxPlayers();
+    }
+
+    @Override
+    public PlayerManager players() {
+        return players;
     }
 
     // --- chunks / entities --------------------------------------------------------------
 
     @Override
-    public Map<String, Integer> getWorldChunkCounts() {
+    public Map<String, Integer> chunkCounts() {
         return perWorld(World::getChunkCount);
     }
 
     @Override
-    public Map<String, Integer> getWorldEntityCounts() {
+    public Map<String, Integer> entityCounts() {
         return perWorld(World::getEntityCount);
     }
 
     private Map<String, Integer> perWorld(ToIntFunction<World> counter) {
+        Map<String, ServerTask<Integer>> tasks = new LinkedHashMap<>();
+        worldKeys().forEach((key, world) -> tasks.put(key, scheduler.submitInWorld(world, () -> counter.applyAsInt(world))));
+        // One deadline for all worlds, however many there are.
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(METRIC_TIMEOUT_MS);
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (Map.Entry<String, World> e : worldKeys().entrySet()) {
-            World world = e.getValue();
-            Integer value = scheduler.callInWorld(world, () -> counter.applyAsInt(world), -1, METRIC_TIMEOUT_MS);
-            counts.put(e.getKey(), value == null ? -1 : value);
-        }
+        tasks.forEach((key, task) -> counts.put(key,
+                task.awaitOr(-1, Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())))));
         return counts;
     }
 
@@ -211,9 +180,5 @@ public final class PaperCommandExecutor implements CommandExecutor {
             out.putIfAbsent(key, world);
         }
         return out;
-    }
-
-    JavaPlugin plugin() {
-        return plugin;
     }
 }

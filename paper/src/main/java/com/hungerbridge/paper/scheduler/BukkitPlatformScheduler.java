@@ -2,11 +2,8 @@ package com.hungerbridge.paper.scheduler;
 
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
-
-import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Future;
 
 /** Paper / Purpur: a single main thread owns all state. */
 final class BukkitPlatformScheduler implements PlatformScheduler {
@@ -37,17 +34,12 @@ final class BukkitPlatformScheduler implements PlatformScheduler {
     }
 
     @Override
-    public <T> Future<T> submitGlobal(Callable<T> task) {
-        if (Bukkit.isPrimaryThread()) return PlatformScheduler.callNow(task);
-        try {
-            return Bukkit.getScheduler().callSyncMethod(plugin, task);
-        } catch (RuntimeException e) { // plugin disabled / server shutting down
-            return CompletableFuture.failedFuture(e);
-        }
+    public void runInWorld(World world, Runnable task) {
+        runGlobal(task);
     }
 
     @Override
-    public <T> Future<T> submitInWorld(World world, Callable<T> task) {
-        return submitGlobal(task);
+    public void runForPlayer(Player player, Runnable task, Runnable gone) {
+        runGlobal(() -> (player.isOnline() ? task : gone).run());
     }
 }

@@ -6,6 +6,10 @@
   "mixins": [
     "MinecraftServerMixin",
     "CommandSourceStackAccessor",
+    "PlayerAdvancementsMixin",
+    "PlayerListMixin",
+    "ServerCommonPacketListenerImplAccessor",
+    "ServerPlayerMixin",
     "CommandsMixin"
   ],
   "injectors": {

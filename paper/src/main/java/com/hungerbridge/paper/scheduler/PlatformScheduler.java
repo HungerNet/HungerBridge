@@ -1,14 +1,12 @@
 package com.hungerbridge.paper.scheduler;
 
+import com.hungerbridge.common.ServerTask;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 /**
  * Thread-affinity abstraction for the Bukkit family.
@@ -19,12 +17,13 @@ import java.util.concurrent.TimeoutException;
  *   <li><b>Paper / Purpur</b>: everything belongs to the single main thread
  *       ({@link BukkitPlatformScheduler}).</li>
  *   <li><b>Folia</b>: there is no main thread. Server-wide state (console commands,
- *       world time/weather) belongs to the <i>global region</i>, chunks/entities belong
- *       to the <i>region</i> that owns their location, and {@code BukkitScheduler}
- *       throws {@link UnsupportedOperationException} ({@link FoliaPlatformScheduler}).</li>
+ *       world time/weather, bans, the whitelist) belongs to the <i>global region</i>,
+ *       chunks/entities belong to the <i>region</i> that owns their location, and
+ *       {@code BukkitScheduler} throws {@link UnsupportedOperationException}
+ *       ({@link FoliaPlatformScheduler}).</li>
  * </ul>
  *
- * Implementations only schedule; waiting (always bounded by a timeout) is shared here.
+ * Implementations only decide where something runs; waiting for it is up to {@link ServerTask}.
  */
 public interface PlatformScheduler {
 
@@ -49,59 +48,39 @@ public interface PlatformScheduler {
 
     boolean isFolia();
 
-    /** Fire-and-forget on the thread that owns server-wide state. */
+    /** On the thread that owns server-wide state; at once when already on it. */
     void runGlobal(Runnable task);
 
-    /** Runs {@code task} on the thread that owns server-wide state (inline when already on it). */
-    <T> Future<T> submitGlobal(Callable<T> task);
+    /** On the thread that owns {@code world}'s spawn region; at once when already on it. */
+    void runInWorld(World world, Runnable task);
 
-    /** Runs {@code task} on the thread that owns {@code world}'s spawn region. */
-    <T> Future<T> submitInWorld(World world, Callable<T> task);
+    /**
+     * On the thread that owns {@code player}.
+     *
+     * @param gone runs instead if the player has left
+     */
+    void runForPlayer(Player player, Runnable task, Runnable gone);
 
-    /** {@link #submitGlobal} and wait; failures and timeouts are thrown. */
-    default <T> T callGlobalOrThrow(Callable<T> task, long timeoutMs) throws TimeoutException, ExecutionException, InterruptedException {
-        Future<T> future = submitGlobal(task);
+    default <T> ServerTask<T> submitGlobal(Callable<T> work) {
+        return submit(work, this::runGlobal);
+    }
+
+    default <T> ServerTask<T> submitInWorld(World world, Callable<T> work) {
+        return submit(work, task -> runInWorld(world, task));
+    }
+
+    /** @param gone what the task fails with if the player has left */
+    default <T> ServerTask<T> submitForPlayer(Player player, Callable<T> work, Exception gone) {
+        return submit(work, task -> runForPlayer(player, task, () -> task.fail(gone)));
+    }
+
+    private static <T> ServerTask<T> submit(Callable<T> work, Consumer<ServerTask<T>> run) {
+        ServerTask<T> task = new ServerTask<>(work);
         try {
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException | InterruptedException e) {
-            future.cancel(false);
-            throw e;
+            run.accept(task);
+        } catch (RuntimeException e) { // plugin disabled / server shutting down
+            task.fail(e);
         }
-    }
-
-    /** {@link #submitGlobal} and wait; {@code fallback} on failure or timeout (metrics). */
-    default <T> T callGlobal(Callable<T> task, T fallback, long timeoutMs) {
-        return await(submitGlobal(task), fallback, timeoutMs);
-    }
-
-    /** {@link #submitInWorld} and wait; {@code fallback} on failure or timeout (metrics). */
-    default <T> T callInWorld(World world, Callable<T> task, T fallback, long timeoutMs) {
-        if (world == null) return fallback;
-        return await(submitInWorld(world, task), fallback, timeoutMs);
-    }
-
-    private static <T> T await(Future<T> future, T fallback, long timeoutMs) {
-        try {
-            T value = future.get(timeoutMs, TimeUnit.MILLISECONDS);
-            return value != null ? value : fallback;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            future.cancel(false);
-            return fallback;
-        } catch (Exception e) {
-            future.cancel(false);
-            return fallback;
-        }
-    }
-
-    /** Runs {@code task} now; the result or failure as a completed future. */
-    static <T> CompletableFuture<T> callNow(Callable<T> task) {
-        CompletableFuture<T> future = new CompletableFuture<>();
-        try {
-            future.complete(task.call());
-        } catch (Throwable t) {
-            future.completeExceptionally(t);
-        }
-        return future;
+        return task;
     }
 }
