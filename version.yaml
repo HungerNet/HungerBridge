@@ -1,14 +1,15 @@
 run: true
-version: "5-alpha.8"
+version: "5-alpha.9"
 description: |
-  Security fixes. Updating is recommended, especially if the API is reachable from other machines.
+  Security fixes. Updating is recommended, especially if the API is behind a reverse proxy or reachable from other machines.
 
   Fixed:
-  - Anyone who could reach the API could stop requests without a valid token from being logged until midnight UTC, including a pickup of a token's secret. Pickups are always logged now
-  - `server.*` in a policy also granted `server.run` and `server.stop`. Only their own name or `*` grants them now
-  - The query string of a request was acted on even when its signature didn't cover it, so someone on the network path could change it
+  - Requests without a valid token could use up the memory of a small server until it stopped responding
+  - A mistake in `security.yaml` could switch the IP filter off, mostly without a message. The API now refuses every request until the file is fixed and `/hb reload` is run
+  - Paper and Purpur: a data pack could use `/hb` to create tokens, if command blocks are enabled
+  - An old request could be accepted a second time after `skew-seconds` was raised
 
   Before updating:
-  - Tokens whose policy has `server.*` can't run commands or stop the server any more. Add `server.run` or `server.stop` to the policy if they need to
-  - Update HungerBridgePy to 2-dev.3 or newer if you use the history of the log stream. Everything else works with older versions
+  - A `security.yaml` created before 4-alpha.70 may have old settings such as `rate_limits` or `skew_seconds`. Rename or remove them, or the API refuses every request
+  - Use IP addresses instead of host names such as `localhost` in `ips.list` and `trusted-proxies`
   - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md

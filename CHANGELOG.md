@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5-alpha.9: security fixes
 
 ### Security
 * **Requests without a valid token could use up a small server's memory.** Their bodies, up to 1 MiB, were
