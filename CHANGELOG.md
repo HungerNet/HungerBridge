@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5-alpha.8: security fixes
 
 ### Security
 * **`server.*` included full control of the server.** Unlike `world.*` and `system.*`, which only read,
@@ -20,8 +20,8 @@
 * The audit log no longer keeps the query string of requests without valid credentials.
 * Policies with `server.*` whose tokens run commands or stop the server need `server.run` or `server.stop`
   as well. The log says so when such a policy is loaded.
-* `?history=` of `/server/stream` needs signature version 2, and so a HungerBridgePy release that signs
-  it. Everything else works with existing clients.
+* `?history=` of `/server/stream` needs signature version 2, and so HungerBridgePy 2-dev.3 or
+  newer. Everything else works with existing clients.
 
 ## 5-alpha.7: security hardening
 
