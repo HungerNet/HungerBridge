@@ -112,7 +112,9 @@ players:
 `security.yaml` — `skew-seconds` (timestamp window, default 300), `rate-limits` (`per-ip`,
 `per-token`, `pickup` token buckets), `ips` (`whitelist`/`blacklist`, CIDR supported;
 default: localhost only), `trusted-proxies` with `client-ip-header` (see *Remote access*) and
-`min-auth-version`.
+`min-auth-version`. A mistake in `ips` or the proxy settings, or a setting that doesn't exist, makes the
+file invalid. A server started with an invalid `security.yaml` refuses every API request until the file is
+fixed and `/hb reload` is run, because a wrong guess could let everyone in.
 
 `policies.yaml` — named permission sets (see ENDPOINTS.md → *Permission nodes*). Nodes no
 endpoint checks are reported in the log at load time. Only policies in this file exist, and

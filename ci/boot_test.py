@@ -16,7 +16,8 @@ wait for "Done", then over the real server console:
 5. ``locate structure minecraft:ancient_city``: no "No starting jigsaw" error, i.e. the
    world's data packs (structure templates) are still loaded with HungerBridge enabled;
 6. a command block running ``hb token create`` must not create a token (/hb is console only);
-   and neither must a scheduled data pack function, which runs as the server itself;
+   and neither must a scheduled data pack function, which runs as the server itself, not even
+   when a command block runs the same line at that moment;
 7. Fabric and NeoForge: ``reload`` re-reads the configuration and keeps ``/hb`` working;
 8. create a second token and run HungerBridgePy's live suite (tests/test_live.py) against
    the server, which also checks streaming, resume, normalization and errors;
@@ -302,21 +303,39 @@ def writeDataPack(workdir: Path) -> None:
         {"pack": {"description": "HungerBridge boot test", "pack_format": 94, "min_format": 94, "max_format": 9999}}))
     (functions / "macro.mcfunction").write_text("$hb token create $(id) admin\n")
     (functions / "mint.mcfunction").write_text(f'say function-ran\nfunction hbci:macro {{id:"{FUNCTION_TOKEN}"}}\n')
+    # The blocks run a tick after they were placed, in this order, and the function a second later.
+    # The one with /hb must be the last command before the function, or the check proves nothing.
+    (functions / "both.mcfunction").write_text(
+        'setblock 6 100 0 minecraft:command_block{Command:"say block-ran",auto:1b} replace\n'
+        f'setblock 4 100 0 minecraft:command_block{{Command:"hb token create {FUNCTION_TOKEN} admin",auto:1b}} replace\n'
+        "schedule function hbci:mint 20t\n")
 
 
 def functionChecks(server: Server) -> None:
-    """/hb is console only, also for scheduled functions, whose sender is the console on Paper."""
-    mark = server.mark()
-    server.send("schedule function hbci:mint 1t")
-    time.sleep(3)
-    if not any("function-ran" in line for line in server.since(mark)):   # Folia has no functions
+    """/hb is console only, also for scheduled functions, whose sender is the console on Paper.
+
+    Paper tells what is typed on the console from what a function runs by an event for the former.
+    Command blocks cause the same event, which used to let a function run the line of a block.
+    """
+    def minted(function: str, expect: tuple) -> list:
+        mark = server.mark()
+        server.send(f"schedule function hbci:{function} 1t")
+        time.sleep(4)
+        if not all(any(text in line for line in server.since(mark)) for text in expect):
+            return None
+        mark = server.mark()
+        server.send("hb token list")
+        server.waitFor(r"Tokens \(\d+\)", 15, mark)
+        time.sleep(1)
+        return [line for line in server.since(mark) if FUNCTION_TOKEN in line]
+
+    tokens = minted("mint", ("function-ran",))
+    if tokens is None:   # Folia has no functions
         print("SKIP functions do not run on this server", flush=True)
         return
-    server.send("hb token list")
-    server.waitFor(r"Tokens \(\d+\)", 15, mark)
-    time.sleep(1)
-    minted = [line for line in server.since(mark) if FUNCTION_TOKEN in line]
-    check(not minted, f"a data pack function cannot create tokens with /hb ({minted})")
+    check(not tokens, f"a data pack function cannot create tokens with /hb ({tokens})")
+    tokens = minted("both", ("block-ran", "function-ran"))
+    check(tokens == [], f"nor can it with the help of a command block ({tokens})")
 
 
 def gameDataChecks(server: Server) -> None:

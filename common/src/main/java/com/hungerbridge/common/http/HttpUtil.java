@@ -3,6 +3,7 @@ package com.hungerbridge.common.http;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
 import com.hungerbridge.common.SecurityConfig;
@@ -15,6 +16,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -31,7 +33,17 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class HttpUtil {
 
-    public static final int MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+    /**
+     * The largest body an endpoint has a use for: the 32768 characters of a log message, each
+     * written as a six-byte escape, and the other fields. Bodies are read before the signature
+     * can be checked, so this is what anyone may make the server hold.
+     */
+    public static final int MAX_REQUEST_BODY_BYTES = 256 * 1024;
+    /** A longer body is read up to here without being kept, so that its sender gets to see the 413. */
+    private static final int MAX_DISCARDED_BODY_BYTES = 1024 * 1024;
+    /** Endpoints take one flat object with a few fields. */
+    static final int MAX_BODY_VALUES = 64;
+    static final int MAX_BODY_DEPTH = 8;
 
     private HttpUtil() {}
 
@@ -356,7 +368,8 @@ public final class HttpUtil {
      * Reads the request body as a JSON object (null if empty) and caches it on the exchange.
      *
      * @throws PayloadTooLargeException body over {@link #MAX_REQUEST_BODY_BYTES}
-     * @throws BadRequestException      body is not a JSON object
+     * @throws BadRequestException      body is not a JSON object, or has more than
+     *                                  {@link #MAX_BODY_VALUES} values or {@link #MAX_BODY_DEPTH} levels
      */
     public static JsonObject readJson(HttpExchange ex) throws IOException {
         byte[] bytes;
@@ -367,10 +380,11 @@ public final class HttpUtil {
             int read;
             while ((read = in.read(buffer)) != -1) {
                 total += read;
-                if (total > MAX_REQUEST_BODY_BYTES) {
-                    throw new PayloadTooLargeException("Request body exceeds " + MAX_REQUEST_BODY_BYTES + " bytes");
-                }
-                baos.write(buffer, 0, read);
+                if (total <= MAX_REQUEST_BODY_BYTES) baos.write(buffer, 0, read);
+                else if (total > MAX_DISCARDED_BODY_BYTES) break;
+            }
+            if (total > MAX_REQUEST_BODY_BYTES) {
+                throw new PayloadTooLargeException("Request body exceeds " + MAX_REQUEST_BODY_BYTES + " bytes");
             }
             bytes = baos.toByteArray();
         }
@@ -378,14 +392,61 @@ public final class HttpUtil {
         if (body.isEmpty()) return null;
         JsonElement parsed;
         try {
+            requireSmallShape(body);
             parsed = JsonParser.parseString(body);
-        } catch (RuntimeException e) {
+        } catch (BadRequestException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
             throw new BadRequestException("Request body is not valid JSON");
         }
         if (!parsed.isJsonObject()) throw new BadRequestException("Request body must be a JSON object");
         JsonObject obj = parsed.getAsJsonObject();
         RequestState.of(ex).json = obj;
         return obj;
+    }
+
+    /**
+     * Refuses a body with many or deeply nested values before anything is built from it: parsed,
+     * they take a multiple of the memory of their text, and every level takes stack space.
+     */
+    private static void requireSmallShape(String body) throws IOException {
+        JsonReader reader = new JsonReader(new StringReader(body));
+        reader.setLenient(true); // what JsonParser accepts
+        int values = 0;
+        int depth = 0;
+        while (true) {
+            switch (reader.peek()) {
+                case NAME -> {
+                    reader.nextName();
+                    continue;
+                }
+                case END_OBJECT -> {
+                    reader.endObject();
+                    depth--;
+                    continue;
+                }
+                case END_ARRAY -> {
+                    reader.endArray();
+                    depth--;
+                    continue;
+                }
+                case END_DOCUMENT -> {
+                    return;
+                }
+                case BEGIN_OBJECT -> {
+                    reader.beginObject();
+                    depth++;
+                }
+                case BEGIN_ARRAY -> {
+                    reader.beginArray();
+                    depth++;
+                }
+                default -> reader.skipValue();
+            }
+            if (++values > MAX_BODY_VALUES || depth > MAX_BODY_DEPTH) {
+                throw new BadRequestException("Request body must have at most " + MAX_BODY_VALUES + " values and " + MAX_BODY_DEPTH + " levels");
+            }
+        }
     }
 
     /**

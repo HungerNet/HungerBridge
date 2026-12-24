@@ -48,6 +48,11 @@ public final class SecurityHardeningTest {
         Files.writeString(dir.resolve("config.yaml"), "port: 0\nbind-address: 127.0.0.1\n");
         Files.writeString(dir.resolve("security.yaml"), securityYaml);
         Files.writeString(dir.resolve("policies.yaml"), policiesYaml);
+        launch();
+    }
+
+    /** Starts the server on the files in {@link #dir}, also a second time. */
+    private void launch() {
         config = Config.load(dir, logger);
         tm = new TokenManager(dir, logger);
         config.setTokenManager(tm);
@@ -144,11 +149,91 @@ public final class SecurityHardeningTest {
 
     @Test
     public void invalidFilesAtStartupGrantNothing() throws Exception {
-        start("ips: [\n", "policies:\n  - id: [");
+        start(LIMITS, "policies:\n  - id: [");
         assertTrue(config.getTokensConfig().policies.isEmpty());
-        assertTrue(config.isRemoteAllowed("127.0.0.1"));
-        assertFalse(config.isRemoteAllowed("10.0.0.1"));
         assertEquals(403, token("m", "admin").get("/ping").status);
+        server.stop();
+
+        start("ips: [\n", POLICIES);
+        SignedHttp admin = token("a", "admin");
+        assertFalse(config.isRemoteAllowed("127.0.0.1"), "behind a proxy, everyone is 127.0.0.1");
+        assertFalse(config.isRemoteAllowed("10.0.0.1"));
+        assertTrue(admin.get("/ping").body.contains("ip_not_allowed"));
+        Files.writeString(dir.resolve("security.yaml"), LIMITS);
+        assertTrue(config.reload(logger));
+        assertEquals(200, admin.get("/ping").status, "a reload is enough once the file is fixed");
+    }
+
+    /** Each of these used to be ignored, and let the stranger in who the file was meant to keep out. */
+    @Test
+    public void aMistakeInTheIpFilterDoesNotOpenIt() throws Exception {
+        String proxy = "trusted-proxies: [127.0.0.1]\n";
+        String white = "ips:\n  mode: whitelist\n  list: [127.0.0.1, 203.0.113.7]\n";
+        String black = "ips:\n  mode: blacklist\n  list: [198.51.100.0/24, 2001:db8::/32]\n";
+        String request = get("/ping", "X-Forwarded-For: 198.51.100.1");
+        java.util.Map<String, String> mistakes = new java.util.LinkedHashMap<>();
+        mistakes.put("", "empty");
+        mistakes.put("# only comments\n", "empty");
+        mistakes.put("- a list\n", "not a YAML mapping");
+        mistakes.put(proxy + white + "  bad: [\n", "not valid YAML");
+        mistakes.put(white + "trusted-proxies: 127.0.0.1\n", "trusted-proxies must be a list");
+        mistakes.put(white + "trusted-proxies: [127.0.0.l]\n", "'127.0.0.l' is not an IP address");
+        mistakes.put(white + "trusted-proxies: [127.0.0.0/88]\n", "'127.0.0.0/88' is not an IP address");
+        mistakes.put(white + "trusted-proxys: [127.0.0.1]\n", "unknown setting 'trusted-proxys'");
+        mistakes.put(white + "trusted_proxies: [127.0.0.1]\n", "unknown setting 'trusted_proxies'");
+        mistakes.put(white + proxy + "client-ip-header: [X-Forwarded-For]\n", "client-ip-header must be");
+        mistakes.put(proxy + "ips: [127.0.0.1]\n", "ips must have");
+        mistakes.put(proxy + "ips:\n  mode: blacklist\n  list: 198.51.100.1\n", "ips.list must be a list");
+        mistakes.put(proxy + "ips:\n  mode: blacklist\n  list: [198.51.100.l]\n", "ips.list: '198.51.100.l'");
+        mistakes.put(proxy + "ips:\n  mode: blacklist\n  lst: [198.51.100.1]\n", "unknown setting 'ips.lst'");
+        mistakes.put(proxy + "ips:\n  mode: blacklist\n", "ips.list is missing");
+        mistakes.put(proxy + "ips:\n  mode: blaklist\n  list: [198.51.100.1]\n", "ips.mode must be");
+        for (var mistake : mistakes.entrySet()) {
+            start(mistake.getKey(), POLICIES);
+            assertTrue(raw("127.0.0.1", request, 5000).startsWith("HTTP/1.1 403"), mistake.getKey());
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("ERROR|") && l.contains(mistake.getValue())), mistake.getValue() + " in " + logged);
+            server.stop();
+            logged.clear();
+        }
+
+        // A reload keeps the filter that worked, also when the file is gone.
+        start(proxy + white, POLICIES);
+        mistakes.put(null, "security.yaml is missing");
+        for (var mistake : mistakes.entrySet()) {
+            if (mistake.getKey() == null) Files.delete(dir.resolve("security.yaml"));
+            else Files.writeString(dir.resolve("security.yaml"), mistake.getKey());
+            assertFalse(config.reload(logger), mistake.getKey());
+            assertTrue(logged.get(logged.size() - 1).contains(mistake.getValue()), logged.get(logged.size() - 1));
+            assertFalse(config.isRemoteAllowed("198.51.100.1"));
+            assertEquals(List.of("127.0.0.1"), config.getSecurity().trustedProxies());
+        }
+
+        for (String valid : List.of(proxy + black, proxy + white, "trusted-proxies:\nips:\n", "skew-seconds: 300\n")) {
+            Files.writeString(dir.resolve("security.yaml"), valid);
+            assertTrue(config.reload(logger), valid);
+            assertFalse(config.isRemoteAllowed("198.51.100.1"), valid);
+            assertTrue(config.isRemoteAllowed("127.0.0.1"), valid);
+        }
+    }
+
+    @Test
+    public void onlyAddressesAndRangesArePatterns() {
+        for (String valid : List.of("127.0.0.1", "::1", "10.0.0.0/8", "0.0.0.0/0", "192.0.2.7/32", "2001:db8::/32", "::/128")) {
+            assertTrue(IpMatcher.isPattern(valid), valid);
+        }
+        for (String invalid : List.of("", "localhost", "example.com/24", "10.0.0", "10.0.0.256", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/-1", "10.0.0.0/8/8", "10.0.0.0 /8", "::/129", "/8")) {
+            assertFalse(IpMatcher.isPattern(invalid), invalid);
+        }
+        assertFalse(IpMatcher.isPattern(null));
+    }
+
+    @Test
+    public void aProxyThatIsNotTheTrustedOneIsReported() throws Exception {
+        start(LIMITS + "trusted-proxies: [10.0.0.1]\n", POLICIES);
+        raw("127.0.0.1", get("/ping"), 5000);
+        assertTrue(logged.stream().noneMatch(l -> l.contains("trusted-proxies")), logged.toString());
+        raw("127.0.0.1", get("/ping", "X-Forwarded-For: 198.51.100.1"), 5000);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("WARN|") && l.contains("Add 127.0.0.1 to trusted-proxies")), logged.toString());
     }
 
     @Test
@@ -245,7 +330,80 @@ public final class SecurityHardeningTest {
         assertEquals(401, admin.send("GET", "/ping", null, admin.sign("GET", "/ping", "", Instant.now().getEpochSecond() - 20, null)).status);
     }
 
+    /** The nonce of an old request is forgotten on schedule, so an empty cache doesn't mean there was none. */
+    @Test
+    public void aWiderClockWindowDoesNotAcceptAForgottenRequestAgain() throws Exception {
+        for (boolean restart : new boolean[] {false, true}) {
+            for (int wide : new int[] {300, 900}) {
+                start(LIMITS + "skew-seconds: 1\n", POLICIES);
+                TokenManager.IssueResult issued = tm.issueTokenWithPickup("a", 0L, null, 300);
+                tm.setTokenPolicyId("a", "admin");
+                String secret = tm.consumePickup(issued.pickupId, issued.passkey).secret;
+                SignedHttp admin = new SignedHttp(base, "a", secret);
+                SignedHttp.Signed captured = admin.sign("GET", "/ping", "");
+                assertEquals(200, admin.send("GET", "/ping", null, captured).status);
+                Thread.sleep(2100);
+                java.lang.reflect.Method sweep = TokenManager.class.getDeclaredMethod("sweepExpiredNonces");
+                sweep.setAccessible(true);
+                sweep.invoke(tm);
+                assertEquals(401, admin.send("GET", "/ping", null, captured).status);
+
+                Files.writeString(dir.resolve("security.yaml"), LIMITS + "skew-seconds: " + wide + "\n");
+                if (restart) {
+                    server.stop();
+                    launch();
+                    admin = new SignedHttp(base, "a", secret);
+                } else {
+                    assertTrue(config.reload(logger));
+                }
+                assertEquals(401, admin.send("GET", "/ping", null, captured).status, "restart=" + restart + " window=" + wide);
+                assertEquals(200, admin.get("/ping").status);
+                server.stop();
+            }
+        }
+    }
+
     // --- requests -----------------------------------------------------------------------
+
+    /** Bodies are parsed before the signature can be checked, so what they may cost is limited. */
+    @Test
+    public void aBodyCannotHaveManyValuesOrLevels() throws Exception {
+        start(LIMITS, POLICIES);
+        SignedHttp stranger = new SignedHttp(base, "nobody", "00".repeat(32));
+        for (String body : List.of(
+                "{\"a\":[" + "0,".repeat(100_000) + "0]}",
+                "{" + "\"a\":0,".repeat(30_000) + "\"a\":0}",
+                "{\"a\":" + "[".repeat(100_000) + "]".repeat(100_000) + "}",
+                "[".repeat(200_000),
+                "0 ".repeat(100_000))) {
+            SignedHttp.Result answer = stranger.send("POST", "/server/run", body, stranger.sign("POST", "/server/run", "{}"));
+            assertEquals(400, answer.status, body.substring(0, 20));
+            assertTrue(answer.body.contains("at most 64 values and 8 levels"), answer.body);
+        }
+        for (String broken : List.of("{\"a\":", "{\"a\" 1}", "{} {}", "{\"a\":[1}")) {
+            assertEquals(400, stranger.send("POST", "/server/run", broken, stranger.sign("POST", "/server/run", "{}")).status, broken);
+        }
+
+        SignedHttp admin = token("a", "admin");
+        StringBuilder many = new StringBuilder("{\"command\":\"list\"");
+        for (int i = 10; i < 72; i++) many.append(",\"x").append(i).append("\":0");
+        assertEquals(200, admin.post("/server/run", many + "}").status, "64 values: the object, the command and 62 fields nobody knows");
+        assertEquals(400, admin.post("/server/run", many + ",\"x72\":0}").status);
+        assertEquals(200, admin.post("/server/run", "{\"command\":\"list\",\"x\":" + "[".repeat(7) + "]".repeat(7) + "}").status);
+        assertEquals(400, admin.post("/server/run", "{\"command\":\"list\",\"x\":" + "[".repeat(8) + "]".repeat(8) + "}").status);
+    }
+
+    @Test
+    public void everyCharacterIsSignedInTheDocumentedForm() {
+        StringBuilder text = new StringBuilder();
+        StringBuilder expected = new StringBuilder();
+        for (int c = 0; c < 0x10000; c++) {
+            if ("\"\\\b\f\n\r\t".indexOf(c) >= 0) continue;
+            text.append((char) c);
+            expected.append(c < 0x20 || c > 0x7f ? String.format("\\u%04x", c) : String.valueOf((char) c));
+        }
+        assertEquals("\"" + expected + "\"", TokenManager.canonicalizeJson(new com.google.gson.JsonPrimitive(text.toString())));
+    }
 
     @Test
     public void aSignedQueryCannotBeChanged() throws Exception {

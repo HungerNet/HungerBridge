@@ -223,8 +223,11 @@ public final class BridgeServerIntegrationTest {
         assertEquals(400, admin.post("/server/run", "{\"command\":\"\"}").status);
         SignedHttp.Signed s = admin.sign("POST", "/server/run", "not json");
         assertEquals(400, admin.send("POST", "/server/run", "not json", s).status);
-        String huge = "{\"message\":\"" + "x".repeat(1024 * 1024 + 10) + "\"}";
-        assertEquals(413, admin.post("/server/log", huge).status);
+        for (int size : new int[] {256 * 1024, 700 * 1024, 1024 * 1024 + 10}) {
+            assertEquals(413, admin.post("/server/log", "{\"message\":\"" + "x".repeat(size) + "\"}").status);
+        }
+        String longest = "{\"message\":\"" + "\\u00e9".repeat(32_768) + "\"}";
+        assertEquals(200, admin.post("/server/log", longest).status, "the longest message fits however it is written");
     }
 
     @Test

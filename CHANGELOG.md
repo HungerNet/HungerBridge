@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Security
+* **Requests without a valid token could use up a small server's memory.** Their bodies, up to 1 MiB, were
+  parsed before the signature was checked, and a list of 500,000 numbers takes far more memory than its
+  text. On a server with 2 GB, the requests that the default rate limit admits were enough to stop it.
+  Bodies have at most 256 KiB, 64 values and 8 levels now.
+* **A mistake in `security.yaml` could switch the IP filter off.** After a syntax error the default filter
+  applied, which admits everyone behind a proxy on the same machine. A mistyped address, a mistyped
+  setting, or `trusted-proxies` or `ips.list` that is not a list was ignored, mostly without a message.
+  Such a file is invalid now: at startup the API refuses every request until it is fixed and
+  `/hb reload` is run, and on `/hb reload` it changes nothing.
+* **Paper and Purpur: a data pack could still use `/hb`** to create tokens, by letting a command
+  block run the same line just before its function. Only the console's and RCON's own commands count now.
+* **An old request could be accepted a second time** after `skew-seconds` was raised, by `/hb reload` or a
+  restart, if its nonce had been forgotten by then.
+* The log also reports a proxy on this machine when `trusted-proxies` has entries but not its address.
+
+### Changed
+* `security.yaml` must not have settings HungerBridge doesn't know. Files created before 4-alpha.70 may still
+  have some that have been ignored since, for example `rate_limits` or `skew_seconds`. Rename or remove
+  them **before updating**; the log names the first one it finds.
+* `ips.list` and `trusted-proxies` take IP addresses and ranges only, not host names such as `localhost`.
+* A request body over 256 KiB is a 413 `request_too_large`. No valid request is that large.
+
 ## 5-alpha.8: security fixes
 
 ### Security

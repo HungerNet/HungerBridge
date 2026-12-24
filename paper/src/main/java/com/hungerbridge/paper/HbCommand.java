@@ -24,9 +24,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link CommonCommandHandler}.
  *
  * <p>The sender alone does not prove that: scheduled, tick and load functions of a data pack
- * run as the {@link ConsoleCommandSender} too. Paper announces only what is typed on the
- * console or sent through RCON with a {@link ServerCommandEvent}, right before running it, so
- * the command must be the one just announced.
+ * run as the {@link ConsoleCommandSender} too. Paper announces what is typed on the console or
+ * sent through RCON with a {@link ServerCommandEvent} from that sender, right before running it, so
+ * the command must be the one just announced. Command blocks announce theirs as well, from the
+ * block; those don't count, or a function could run the line that a block announced.
  */
 public final class HbCommand implements CommandExecutor, Listener {
 
@@ -41,6 +42,7 @@ public final class HbCommand implements CommandExecutor, Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onServerCommand(ServerCommandEvent event) {
+        if (!isConsole(event.getSender())) return;
         announced.set(event.isCancelled() ? null : new Announced(normalize(event.getCommand()), System.nanoTime()));
     }
 
@@ -58,8 +60,12 @@ public final class HbCommand implements CommandExecutor, Listener {
         return String.join(" ", words);
     }
 
+    private static boolean isConsole(CommandSender sender) {
+        return sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
+    }
+
     private boolean isTyped(CommandSender sender, String label, String[] args) {
-        if (!(sender instanceof ConsoleCommandSender) && !(sender instanceof RemoteConsoleCommandSender)) return false;
+        if (!isConsole(sender)) return false;
         Announced last = announced.getAndSet(null);
         return last != null && System.nanoTime() - last.nanos() < TimeUnit.SECONDS.toNanos(5)
                 && last.line().equals(normalize(label + " " + String.join(" ", args)));

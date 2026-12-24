@@ -30,7 +30,7 @@ public final class Config {
 
     private volatile int playersMaxList;
     private volatile boolean debug;
-    private volatile SecurityConfig security = SecurityConfig.defaults();
+    private volatile SecurityConfig security = SecurityConfig.refuseEveryone();
     private volatile TokensConfig tokensConfig = TokensConfig.empty();
 
     // set by the platform after loading
@@ -62,11 +62,12 @@ public final class Config {
             String bind = String.valueOf(main.getOrDefault("bind-address", "127.0.0.1")).trim();
             Config cfg = new Config(configDir, port, bind.isEmpty() ? "127.0.0.1" : bind);
             cfg.apply(main);
-            // An unusable file must never grant more than its administrator wrote: localhost only, no policies.
+            // An unusable file must never grant more than its administrator wrote. "Localhost only" would:
+            // behind a proxy on this machine every client is local.
             try {
-                cfg.security = SecurityConfig.parse(readYaml(configDir.resolve("security.yaml")), logger);
-            } catch (IOException | YAMLException e) {
-                if (logger != null) logger.error("security.yaml could not be read, using localhost-only defaults: " + e.getMessage());
+                cfg.security = readSecurity(configDir, logger);
+            } catch (IOException | RuntimeException e) {
+                if (logger != null) logger.error("The API refuses every request until this is fixed and \"/hb reload\" is run: " + e.getMessage());
             }
             try {
                 cfg.tokensConfig = TokensConfig.load(configDir, logger);
@@ -89,7 +90,7 @@ public final class Config {
             main = readYaml(configDir.resolve("config.yaml"));
             if (main == null) throw new IOException("config.yaml must be a YAML mapping");
             newPort = port(main, port, configDir.resolve("config.yaml"));
-            newSecurity = SecurityConfig.parse(readYaml(configDir.resolve("security.yaml")), logger);
+            newSecurity = readSecurity(configDir, logger);
             newPolicies = TokensConfig.load(configDir, logger);
         } catch (IOException | RuntimeException e) {
             if (logger != null) logger.warn("Nothing was reloaded, the previous configuration stays active: " + e.getMessage());
@@ -122,6 +123,21 @@ public final class Config {
     private static int port(Map<String, Object> main, int fallback, Path file) {
         if (main.getOrDefault("port", fallback) instanceof Number port) return port.intValue();
         throw new IllegalStateException("port must be a number in " + file);
+    }
+
+    /** @throws IOException the file is missing or invalid, with a message for the server's admin */
+    private static SecurityConfig readSecurity(Path configDir, Logger logger) throws IOException {
+        Path file = configDir.resolve("security.yaml");
+        if (!Files.exists(file)) throw new IOException("security.yaml is missing. A restart creates the default one");
+        try {
+            Map<String, Object> yaml = readYaml(file);
+            if (yaml == null) throw new IOException("security.yaml is empty or not a YAML mapping. Delete it and restart for the default one");
+            return SecurityConfig.parse(yaml, logger);
+        } catch (YAMLException e) {
+            throw new IOException("security.yaml is not valid YAML: " + e.getMessage(), e);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("security.yaml: " + e.getMessage(), e);
+        }
     }
 
     /** The YAML mapping in {@code file}, {@code null} if the file is missing or not a mapping. */

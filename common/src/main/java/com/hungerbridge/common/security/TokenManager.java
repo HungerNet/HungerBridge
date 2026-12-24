@@ -238,7 +238,8 @@ public final class TokenManager {
                 case '\t': sb.append("\\t"); break;
                 default:
                     if (c < 0x20 || c > 0x7f) {
-                        sb.append(String.format("\\u%04x", (int) c));
+                        sb.append("\\u");
+                        for (int shift = 12; shift >= 0; shift -= 4) sb.append(Character.forDigit(c >> shift & 0xf, 16));
                     } else {
                         sb.append(c);
                     }
@@ -424,15 +425,25 @@ public final class TokenManager {
     }
 
     /**
+     * How long after its timestamp a request's nonce is remembered. At least the default window,
+     * also when a shorter one is set: after a restart nobody knows what the window was before,
+     * and {@link #setAllowedSkewSeconds} assumes the default.
+     */
+    private static long retention(long skewSeconds) {
+        return Math.max(skewSeconds, DEFAULT_SKEW_SECONDS);
+    }
+
+    /**
      * Changes the accepted clock difference. A wider window must not accept requests again whose
-     * nonces were already forgotten, so those stay too old.
+     * nonces were already forgotten, so whatever was too old until now stays too old. That none
+     * is remembered proves nothing: they are forgotten on schedule.
      */
     public synchronized void setAllowedSkewSeconds(long seconds) {
         if (seconds <= 0L || seconds == allowedSkewSeconds) return;
-        long wider = seconds - allowedSkewSeconds;
-        if (wider > 0L && !nonceExpiries.isEmpty()) {
+        if (seconds > allowedSkewSeconds) {
             notBefore = Math.max(notBefore, Instant.now().getEpochSecond() - allowedSkewSeconds);
-            nonceExpiries.replaceAll((key, expiry) -> expiry + wider);
+            long longer = retention(seconds) - retention(allowedSkewSeconds);
+            if (longer > 0L) nonceExpiries.replaceAll((key, expiry) -> expiry + longer);
         }
         allowedSkewSeconds = seconds;
     }
@@ -583,7 +594,7 @@ public final class TokenManager {
         if (tk == null) return VerifyResult.NO_TOKEN;
         if (tk.revoked) return VerifyResult.REVOKED;
         if (isExpired(tk)) return VerifyResult.EXPIRED;
-        long expiry = Long.parseLong(timestampStr.trim()) + (allowedSkewSeconds > 0 ? allowedSkewSeconds : this.allowedSkewSeconds);
+        long expiry = Long.parseLong(timestampStr.trim()) + retention(allowedSkewSeconds > 0 ? allowedSkewSeconds : this.allowedSkewSeconds);
         String key = tokenId + ":" + nonce;
         if (nonceExpiries.putIfAbsent(key, expiry) != null) return VerifyResult.NONCE_REPLAY;
         appendNonce(key, expiry);

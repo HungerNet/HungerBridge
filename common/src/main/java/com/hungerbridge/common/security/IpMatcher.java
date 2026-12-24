@@ -22,6 +22,21 @@ public final class IpMatcher {
         }
     }
 
+    /** True for what {@link #matches} understands: an address, or a range such as {@code 192.0.2.0/24}. */
+    public static boolean isPattern(String pattern) {
+        if (pattern == null) return false;
+        int slash = pattern.indexOf('/');
+        if (slash < 0) return isAddress(pattern);
+        String base = pattern.substring(0, slash);
+        String prefix = pattern.substring(slash + 1);
+        if (!isAddress(base) || !prefix.matches("[0-9]{1,3}")) return false;
+        try {
+            return Integer.parseInt(prefix) <= InetAddress.getByName(base).getAddress().length * 8;
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
+    }
+
     /** What one client controls: an IPv4 address or an IPv6 /64, or {@code unknown} if {@code ip} is no address. */
     public static String client(String ip) {
         if (!isAddress(ip)) return "unknown";

@@ -1,4 +1,7 @@
 # HungerBridge security settings. "/hb reload" applies changes.
+# A mistake in "ips", the proxy settings or the name of a setting makes this file
+# invalid: a reload changes nothing then, and after a restart the API refuses
+# every request until the file is fixed and reloaded. The server's log says why.
 #
 # skew-seconds:
 #   Maximum difference between a request's timestamp and the server's clock.
@@ -15,8 +18,8 @@
 #   burst is the capacity, rps the refill per second. 0 turns a limit off.
 #
 # ips:
-#   Which addresses may use the API (CIDR supported). The default is this
-#   machine only. mode: whitelist or blacklist.
+#   Which addresses may use the API (CIDR supported, no host names). The default
+#   is this machine only. mode: whitelist or blacklist.
 #
 # trusted-proxies:
 #   Addresses of reverse proxies in front of the API (CIDR supported). Requests

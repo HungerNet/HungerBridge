@@ -13,12 +13,12 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 
 | HTTP | `error` | `reason` / notes |
 |---|---|---|
-| 400 | `bad_request` | body is not a JSON object, a field has the wrong type or an invalid value, a required field is missing |
+| 400 | `bad_request` | body is not a JSON object or has more than 64 values or 8 levels, a field has the wrong type or an invalid value, a required field is missing |
 | 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported`, `query_not_signed` |
 | 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`) |
 | 404 | `not_found` | unknown endpoint or pickup |
 | 405 | `method_not_allowed` | `Allow` header names the method |
-| 413 | `request_too_large` | body > 1 MiB |
+| 413 | `request_too_large` | body > 256 KiB |
 | 429 | `rate_limited` | `Retry-After` header (seconds) is always sent |
 | 500 | `internal_error` | |
 | 503 | `too_many_clients` / `unavailable` | stream limit (64, and 16 per token) reached / token manager not ready |

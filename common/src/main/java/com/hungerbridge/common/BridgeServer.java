@@ -15,6 +15,7 @@ import com.hungerbridge.common.http.v2.ServerStopHandler;
 import com.hungerbridge.common.http.v2.StreamHandler;
 import com.hungerbridge.common.http.v2.SystemHandlers;
 import com.hungerbridge.common.http.v2.WorldHandlers;
+import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.stream.LogDistributor;
 import com.sun.net.httpserver.Filter;
@@ -233,12 +234,13 @@ public final class BridgeServer {
 
         /** Behind a proxy on this machine every client looks local, and the default IP filter admits them all. */
         private void warnAboutProxy(HttpExchange exchange) {
-            if (logger == null || config == null || !config.getSecurity().trustedProxies().isEmpty()
-                    || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
+            if (logger == null || config == null || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
+                    || IpMatcher.matchesAny(config.getSecurity().trustedProxies(), exchange.getRemoteAddress().getAddress().getHostAddress())
                     || !exchange.getRequestHeaders().containsKey("X-Forwarded-For") && !exchange.getRequestHeaders().containsKey("Forwarded")
                     || !proxyWarning.compareAndSet(false, true)) return;
-            logger.warn("Requests arrive through a proxy on this machine, so the IP filter and the rate limits treat every client as 127.0.0.1."
-                    + " Set trusted-proxies in security.yaml");
+            String proxy = exchange.getRemoteAddress().getAddress().getHostAddress();
+            logger.warn("Requests arrive through a proxy on this machine, so the IP filter and the rate limits treat every client as " + proxy + "."
+                    + " Add " + proxy + " to trusted-proxies in security.yaml");
         }
     }
 
