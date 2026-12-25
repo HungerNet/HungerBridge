@@ -1,21 +1,18 @@
 run: true
-version: "5-alpha.10"
+version: "5-alpha.11"
 description: |
-  Game events and player management.
-
-  New:
-  - Game events: joins, leaves, chat, deaths, advancements, server start and stop, low TPS, and what tokens do (`/server/events`)
-  - Player management: look up, kick, ban, pardon, whitelist and message players without `server.run`
-  - Limits per policy: `allowed-ips`, `rate-limit` and `allowed-commands` in `policies.yaml`
-  - TPS, tick time, players and memory in one request (`/server/status`)
+  Security fixes. Update soon if the API can be reached from other machines, directly or through a proxy.
 
   Fixed:
-  - Fabric, NeoForge and Folia: a command that timed out could still run later
-  - A server that hangs was reported as empty or with clear weather
-  - Modded and custom dimensions were missing from the chunk and entity counts
-  - Old pickup links kept working after `/hb token rotate` and `/hb token revoke`
+  - Anyone who could reach the API could block it or fill the console with errors, without a token
+  - A token could hide from the audit log which player it acted on, and requests of a revoked token looked like anybody's
+  - Mistakes in `rate-limits` could switch a limit off without a word
+  - Recorded requests could use up a token's rate limit, or be accepted again after the server's clock was corrected
+  - `/server/run` accepted control characters, which could change what an administrator sees in the console
+  - Fabric and NeoForge: a command could run while the server was stopping
+  - Offline mode: messages, kicks and bans for `Steve` could reach `steve`
+  - Paper: turning an enforced whitelist on disconnected operators
 
   Before updating:
-  - `policies.yaml` must not have settings that HungerBridge doesn't know. Remove them, or every token is without permissions until the file is fixed. The log names the first one it finds
-  - The new methods need HungerBridgePy 2-dev.4 or newer
+  - A setting or policy that is there twice makes `security.yaml` or `policies.yaml` invalid now, and the API then refuses requests until the file is fixed. The log says what is there twice
   - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md
