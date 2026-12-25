@@ -1,18 +1,17 @@
 run: true
-version: "5-alpha.11"
+version: "5-alpha.12"
 description: |
   Security fixes. Update soon if the API can be reached from other machines, directly or through a proxy.
 
   Fixed:
-  - Anyone who could reach the API could block it or fill the console with errors, without a token
-  - A token could hide from the audit log which player it acted on, and requests of a revoked token looked like anybody's
-  - Mistakes in `rate-limits` could switch a limit off without a word
-  - Recorded requests could use up a token's rate limit, or be accepted again after the server's clock was corrected
-  - `/server/run` accepted control characters, which could change what an administrator sees in the console
-  - Fabric and NeoForge: a command could run while the server was stopping
-  - Offline mode: messages, kicks and bans for `Steve` could reach `steve`
-  - Paper: turning an enforced whitelist on disconnected operators
+  - Anyone who could reach the API could keep Minecraft from saving its worlds, without a token: the number of open connections had no limit
+  - During `/hb reload`, a token could do what neither the old nor the new files allow
+  - With the rate limit of tokens switched off or very high, a token could fill the memory and the disk
+  - A long `X-Forwarded-For` from a trusted proxy could keep a CPU core busy
+  - `/server/events` went on repeating older chat messages after its token had lost the permission for them
+  - Paper, Purpur and Folia: a mistyped or failed command was a 500, or had no output. It has Minecraft's message as output now
+  - After its jar was replaced while the server was running, HungerBridge gave no answers any more
 
   Before updating:
-  - A setting or policy that is there twice makes `security.yaml` or `policies.yaml` invalid now, and the API then refuses requests until the file is fixed. The log says what is there twice
+  - A token without a rate limit gets a 429 if it sends hundreds of requests per second for minutes
   - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md
