@@ -6,6 +6,7 @@ import com.hungerbridge.common.events.GameEvent;
 import com.hungerbridge.common.events.GameEvent.Type;
 import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.http.RequestState;
 import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
@@ -15,7 +16,7 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Predicate;
+import java.util.function.BiPredicate;
 
 /**
  * {@code GET /server/events?types=player_join,player_leave} — what happens in the game, as typed
@@ -39,7 +40,7 @@ public final class EventsHandler extends SseHandler<GameEvent> {
     }
 
     @Override
-    Predicate<GameEvent> filter(HttpExchange ex) throws IOException {
+    BiPredicate<GameEvent, Config.Rules> filter(HttpExchange ex) throws IOException {
         TokenManager.Token token = HttpUtil.authToken(ex);
         String types = queryParameter(ex, "types");
         Set<Type> wanted = EnumSet.allOf(Type.class);
@@ -48,18 +49,18 @@ public final class EventsHandler extends SseHandler<GameEvent> {
             for (String name : types.split(",", -1)) wanted.add(type(name));
             // Asked for by name, a type that never arrives would look like nothing happened.
             for (Type type : wanted) {
-                if (permitted(type, token)) continue;
+                if (permitted(type, token, RequestState.of(ex).rules(config))) continue;
                 HttpUtil.error(ex, 403, "forbidden", "Token lacks permission '" + permission(type) + "' for " + type.wireName(), config);
                 return null;
             }
         }
         Set<Type> selected = wanted;
-        return event -> selected.contains(event.kind()) && permitted(event.kind(), token);
+        return (event, rules) -> selected.contains(event.kind()) && permitted(event.kind(), token, rules);
     }
 
-    private boolean permitted(Type type, TokenManager.Token token) {
+    private static boolean permitted(Type type, TokenManager.Token token, Config.Rules rules) {
         String node = permission(type);
-        return node == null || Permissions.matches(node, HttpUtil.mergedPermissions(token, config));
+        return node == null || Permissions.matches(node, HttpUtil.mergedPermissions(token, rules));
     }
 
     private static Type type(String name) throws HttpUtil.BadRequestException {

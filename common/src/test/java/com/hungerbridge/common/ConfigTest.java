@@ -38,7 +38,7 @@ public final class ConfigTest {
 
         assertTrue(config.getPlayersMaxList() == 10);
         assertTrue("127.0.0.1".equals(config.getBindAddress()));
-        assertTrue(config.isRemoteAllowed("127.0.0.1"));
+        assertTrue(config.rules().allowsAddress("127.0.0.1"));
     }
 
     @Test

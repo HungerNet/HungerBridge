@@ -80,7 +80,7 @@ public final class VanillaCommandExecutor implements CommandExecutor {
                 return source.lines();
             }).await(COMMAND_TIMEOUT_MS);
         } catch (ExecutionException e) {
-            throw new IllegalStateException("Command failed: " + command, e.getCause());
+            throw new IllegalStateException("The command failed", e.getCause());
         }
     }
 

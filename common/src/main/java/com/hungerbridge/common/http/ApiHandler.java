@@ -103,12 +103,7 @@ public abstract class ApiHandler implements HttpHandler {
         } catch (HttpUtil.ClientGoneException e) {
             ex.close();
         } catch (Exception e) {
-            if (logger != null) logger.error("Unhandled error in " + path + ": " + e);
-            if (!HttpUtil.hasResponded(ex)) {
-                HttpUtil.error(ex, 500, "internal_error", "Internal server error", config);
-            } else {
-                ex.close();
-            }
+            HttpUtil.internalError(ex, e, logger, config);
         }
     }
 

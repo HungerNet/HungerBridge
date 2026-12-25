@@ -92,8 +92,10 @@ client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<h
 `server.*` does not include `server.run` and `server.stop`, and `players.*` does not include
 `players.kick`, `players.ban`, `players.whitelist` and `players.message`: only their own name
 or `*` grants them. `players.*` does include `players.info`, which tells where a player is, and `events.*`
-what players say. A wildcard also grants the nodes that later versions add to its group, so list nodes by name
-for a token that should never get more. `/auth/check` needs no node.
+what players say. `server.stream`, also in `server.*`, is the whole console: the chat, the IP address of every player
+who joins and, on Paper, the commands that players type, private messages included. A wildcard also grants the nodes that
+later versions add to its group, so list nodes by name for a token that should never get more. `/auth/check` needs no
+node.
 
 ### Limits of a policy
 
@@ -122,8 +124,8 @@ policies:
     commands. `setblock`, `fill`, `clone`, `data`, `summon`, `give`, `loot`, `item` and `place` can create command
     blocks or other things that run commands: list them only for tokens you trust with every command. The same goes
     for `op`, `datapack` and `test`, and for plugin commands that run others, such as `sudo`.
-  * `tellraw` and `dialog` can show players a text that runs a command when they click on it, with the player's
-    own permissions, so with an operator's if one clicks.
+  * `tellraw`, `dialog` and `team` (with a prefix in front of names in the chat) can show players a text that runs a
+    command when they click on it, with the player's own permissions, so with an operator's if one clicks.
 
 A mistake in one of these settings, or a setting that doesn't exist, makes `policies.yaml` invalid.
 
@@ -201,6 +203,10 @@ on the console's `CommandSourceStack`):
 Effects the game logs by itself are not feedback and are logged either way (for example the
 chat broadcast of `/say`). Operators are not sent `[Server: …]` admin notices for bridge
 commands.
+
+A command that Minecraft doesn't know or that is mistyped is not an error of the API: `output` has Minecraft's
+message, such as `Unknown or incomplete command`. On Folia, commands that have to wait for another region, such as
+`time set`, report back after the answer, so their output is empty.
 
 A command that did not finish within 5 s is a 504 `command_timeout`. With `reason: "not_run"` the server
 never got to it and won't run it later, so it is safe to try again. With `"still_running"` it is running.

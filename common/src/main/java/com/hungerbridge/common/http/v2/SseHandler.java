@@ -16,10 +16,9 @@ import com.sun.net.httpserver.HttpExchange;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 /**
@@ -56,14 +55,15 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
     }
 
     /**
-     * Which events this request gets, asked again for every event because permissions can change
-     * while a stream is open. {@code null} if the request was answered with an error.
+     * Which events this request gets, asked again for every event, with the rules of that moment,
+     * because permissions can change while a stream is open. {@code null} if the request was
+     * answered with an error.
      */
-    abstract Predicate<E> filter(HttpExchange ex) throws IOException;
+    abstract BiPredicate<E, Config.Rules> filter(HttpExchange ex) throws IOException;
 
     @Override
     protected final void handleAuthorized(HttpExchange ex, JsonObject body) throws IOException {
-        Predicate<E> wanted = filter(ex);
+        BiPredicate<E, Config.Rules> wanted = filter(ex);
         if (wanted == null) return;
         EventLog.Resume resume = resume(ex.getRequestHeaders().getFirst("Last-Event-ID"), queryParameter(ex, "history"));
         EventLog.Subscription<E> sub;
@@ -79,7 +79,7 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
             // The regular audit entry follows when the stream ends, which can be days later.
             AuditLogger.logRequest(config.getConfigDir(), path(), ex.getRequestMethod(), HttpUtil.remoteIp(ex), HttpUtil.authTokenId(ex),
                     HttpUtil.queryParameters(ex), Map.of(), "stream_opened");
-            BooleanSupplier authorized = HttpUtil.stillAuthorized(ex, config, permission());
+            Predicate<Config.Rules> authorized = HttpUtil.stillAuthorized(ex, config, permission());
             ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=UTF-8");
             ex.getResponseHeaders().set("Cache-Control", "no-store, no-transform");
             ex.getResponseHeaders().set("X-Accel-Buffering", "no");
@@ -95,19 +95,22 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
     }
 
     /** Writes the replay, {@code ready} and then what happens, until either side ends the stream. */
-    private void send(EventLog.Subscription<E> sub, Predicate<E> wanted, BooleanSupplier authorized, OutputStream out) {
+    private void send(EventLog.Subscription<E> sub, BiPredicate<E, Config.Rules> wanted, Predicate<Config.Rules> authorized, OutputStream out) {
         StreamConnection connection = sub.connection();
         StringBuilder chunk = new StringBuilder(RETRY);
-        List<E> replay = sub.replay().stream().filter(wanted).toList();
-        for (E e : replay) {
+        int replayed = 0;
+        for (E e : sub.replay()) {
+            Config.Rules rules = config.rules();
+            if (!wanted.test(e, rules)) continue;
             chunk.append(frame(e));
+            replayed++;
             if (chunk.length() < REPLAY_CHUNK) continue;
-            if (!authorized.getAsBoolean() || !write(connection, out, chunk.toString())) return;
+            if (!authorized.test(rules) || !write(connection, out, chunk.toString())) return;
             chunk.setLength(0);
         }
-        JsonObject ready = Json.obj("epoch", events.epoch(), "seq", sub.seq(), "replayed", replay.size(), "gap", sub.gap());
+        JsonObject ready = Json.obj("epoch", events.epoch(), "seq", sub.seq(), "replayed", replayed, "gap", sub.gap());
         chunk.append("event: ready\ndata: ").append(Json.stringify(ready)).append("\n\n");
-        if (!authorized.getAsBoolean() || !write(connection, out, chunk.toString())) return;
+        if (!authorized.test(config.rules()) || !write(connection, out, chunk.toString())) return;
 
         while (connection.isActive()) {
             Object item;
@@ -117,7 +120,8 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
                 Thread.currentThread().interrupt();
                 break;
             }
-            if (!authorized.getAsBoolean()) break; // revoked, rotated, expired or no longer permitted
+            Config.Rules rules = config.rules();
+            if (!authorized.test(rules)) break; // revoked, rotated, expired or no longer permitted
             if (item == null) continue;
             String text;
             if (StreamConnection.isKeepalive(item)) {
@@ -125,7 +129,7 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
             } else {
                 @SuppressWarnings("unchecked") // this connection only gets what its EventLog publishes
                 E event = (E) item;
-                if (!wanted.test(event)) continue;
+                if (!wanted.test(event, rules)) continue;
                 text = frame(event);
             }
             if (!write(connection, out, text)) break;

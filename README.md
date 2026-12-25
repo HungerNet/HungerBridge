@@ -132,7 +132,9 @@ exist, or a setting or policy that is there twice makes the file invalid: at sta
 `/hb reload` re-reads all three files, or changes nothing if one of them is invalid; `port` and `bind-address` changes need a restart
 (the log says so). Runtime files are created only when missing, edits are never
 overwritten. Secrets live in `storage/` (`master.key`, `tokens.json`, `pickups.json`,
-`sessions.json`, `sessions.journal`, owner-only permissions where supported).
+`sessions.json`, `sessions.journal`, owner-only permissions where supported). They are read when the server starts, so
+change tokens with `/hb token`, not in the files. **Delete `storage/` when you copy a server's folder for another server**:
+otherwise the tokens of each work on both.
 
 The audit log, `logs/<date>.audit.log`, has every request with a valid token and every pickup: the token
 (`token_id=`), what the client sent (`params={…}`) and, for `/players/*`, whom it was about (`player=`, `uuid=`,
@@ -177,8 +179,14 @@ ips:
   list: [127.0.0.1, "::1", 203.0.113.7]
 ```
 
+A token's permissions decide which endpoints it may use. If the proxy is to block some as well, block everything that
+begins with their path: `/server/run/` is the same endpoint as `/server/run`.
+
 If you do bind to another address, let a firewall admit only your clients. The IP filter needs a
-complete request to look at, so on its own it does not stop connections that never finish one.
+complete request to look at, so on its own it does not stop connections that never finish one. At most 1024
+connections can be open at once, which leaves Minecraft enough files to save its worlds with, but while somebody holds
+them all, nobody else can use the API. `-Djdk.httpserver.maxConnections=…` before `-jar` in the start command
+changes the number.
 
 ## Console commands (console only)
 

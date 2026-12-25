@@ -1,6 +1,7 @@
 package com.hungerbridge.common;
 
 import com.google.gson.JsonObject;
+import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.http.Workers;
 import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerQuery;
@@ -18,26 +19,31 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Regression tests for the edge cases found in the security review of 5-alpha.10. */
+/** Regression tests for the edge cases found in the security reviews of 5-alpha.10 and 5-alpha.11. */
 public final class SecurityEdgeCasesTest {
 
     private static final String ADMIN = "- id: admin\n  permissions: [\"*\"]\n";
     private static final PlayerId STEVE = new PlayerId("Steve", PlayerQuery.offlineUuid("Steve"));
     private static final PlayerId ALEX = new PlayerId("Alex", PlayerQuery.offlineUuid("Alex"));
+    private static final String OP = "{\"command\":\"op Eve\"}";
     /** Credentials that anybody can make up. */
     private static final String JUNK = "X-Auth-Id: a\r\nX-Auth-Timestamp: 1\r\nX-Auth-Nonce: n\r\nX-Auth-Signature: 00\r\n";
 
@@ -68,6 +74,17 @@ public final class SecurityEdgeCasesTest {
     /** A signed GET with a query string. */
     private static HttpResponse<String> query(SignedHttp client, String pathAndQuery) throws Exception {
         return client.client().send(client.signedGet(pathAndQuery).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static boolean isClosed(Socket socket) {
+        try {
+            socket.setSoTimeout(1);
+            return socket.getInputStream().read() < 0;
+        } catch (SocketTimeoutException e) {
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
     }
 
     private static List<String> audit(TestBridge bridge) throws IOException {
@@ -106,6 +123,48 @@ public final class SecurityEdgeCasesTest {
     }
 
     // --- without credentials --------------------------------------------------------------
+
+    @Test
+    public void silentConnectionsAreLimited() throws Exception {
+        // Regression: they took every file that the process may open, and Minecraft could not save its worlds.
+        try (TestBridge bridge = new TestBridge(ADMIN)) {
+            int limit = Integer.getInteger("jdk.httpserver.maxConnections");
+            assertTrue(limit >= 900 && limit <= 2048, "enough for all requests, streams and idle clients, but few files: " + limit);
+            SignedHttp admin = bridge.client("admin");
+            List<Socket> open = new ArrayList<>();
+            try {
+                for (int i = 0; i < limit + 50; i++) open.add(connect(bridge));
+                eventually(() -> open.subList(limit - 10, open.size()).stream().filter(SecurityEdgeCasesTest::isClosed).count() >= 50, () -> "too many are open");
+                assertFalse(isClosed(open.get(0)));
+            } finally {
+                for (Socket socket : open) socket.close();
+            }
+            eventually(() -> {
+                try {
+                    return admin.get("/ping").status == 200;
+                } catch (IOException e) {
+                    return false; // the server has yet to notice that the others are gone
+                }
+            }, () -> "no answer");
+        }
+    }
+
+    @Test
+    public void anErrorIsAnswered() throws Exception {
+        // Regression: the client waited for an answer that never came, and its connection stayed open for good.
+        try (TestBridge bridge = new TestBridge(ADMIN)) {
+            SignedHttp admin = bridge.client("admin");
+            for (Throwable failure : List.of(new NoClassDefFoundError("x"), new StackOverflowError(), new IllegalStateException("a\nb", new IOException("[INFO]: \u001b[2Jc\u009b2Jd")))) {
+                bridge.executor.failure = failure;
+                SignedHttp.Result r = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> admin.post("/server/run", OP));
+                assertEquals(500, r.status);
+                assertEquals("internal_error", r.json().get("error").getAsString());
+            }
+            assertEquals(List.of("Unhandled error in /server/run: java.lang.NoClassDefFoundError: x", "Unhandled error in /server/run: java.lang.StackOverflowError",
+                    "Unhandled error in /server/run: java.lang.IllegalStateException: a b, caused by java.io.IOException: [INFO]:  [2Jc 2Jd"),
+                    bridge.logged.stream().filter(l -> l.startsWith("Unhandled")).toList());
+        }
+    }
 
     @Test
     public void brokenConnectionsDoNotReachTheConsole() throws Exception {
@@ -221,6 +280,19 @@ public final class SecurityEdgeCasesTest {
     }
 
     @Test
+    public void aLongAddressTakesNoTime() throws Exception {
+        // Regression: 40,000 colons in X-Forwarded-For were half a minute of CPU time, before the IP filter and the rate limits.
+        for (String part : List.of(":", "f:", "1.", ":%", "f")) {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertFalse(IpMatcher.isAddress(part.repeat(60_000) + "!")), part);
+        }
+        assertTrue(IpMatcher.isAddress("fe80:0000:0000:0000:0000:0000:255.255.255.255%123456789"));
+        try (TestBridge bridge = new TestBridge(ADMIN)) {
+            security(bridge, "trusted-proxies: [127.0.0.1]\n");
+            assertTrue(raw(bridge, get("/ping", "X-Forwarded-For: " + ":".repeat(60_000) + "!\r\n")).startsWith("HTTP/1.1 403"));
+        }
+    }
+
+    @Test
     public void aLinkLocalAddressMatchesOnEveryInterface() {
         // Regression: a blacklisted fe80::1 got in, because it arrives with the interface it came through.
         assertTrue(IpMatcher.matches("fe80::1", "fe80:0:0:0:0:0:0:1%1"));
@@ -312,6 +384,90 @@ public final class SecurityEdgeCasesTest {
                 String received = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                 assertTrue(received.startsWith("HTTP/1.1 200") && received.contains("id: "), "the replay began");
                 assertFalse(received.contains("event: ready"), "all of it was sent: " + received.length());
+            }
+        }
+    }
+
+    // --- a reload while requests arrive ---------------------------------------------------
+
+    @Test
+    public void aRequestIsJudgedByOneConfiguration() throws Exception {
+        // Regression: every check read the policy anew. Half of the old and half of the new one allowed what neither does.
+        String commands = "- id: p\n  permissions: [\"*\"]\n  allowed-commands: [list]\n";
+        List<String> versions = List.of(commands, "- id: p\n  permissions: [\"*\"]\n  allowed-ips: [203.0.113.7]\n", commands, ADMIN);
+        try (TestBridge bridge = new TestBridge(commands)) {
+            Files.writeString(bridge.dir.resolve("security.yaml"), "rate-limits:\n  per-ip:\n    burst: 0\n  per-token:\n    burst: 0\n");
+            AtomicBoolean stop = new AtomicBoolean();
+            AtomicInteger refused = new AtomicInteger();
+            List<Thread> clients = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                SignedHttp client = bridge.client("p");
+                clients.add(new Thread(() -> {
+                    try {
+                        while (!stop.get()) if (client.post("/server/run", OP).status == 403) refused.incrementAndGet();
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }));
+            }
+            clients.forEach(Thread::start);
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            for (int i = 0; System.nanoTime() < end; i++) {
+                bridge.policies(versions.get(i % versions.size()));
+                assertTrue(bridge.server.reloadConfig());
+            }
+            stop.set(true);
+            for (Thread client : clients) client.join(10_000);
+            assertTrue(refused.get() > 100, refused + " requests were refused");
+            assertEquals(List.of(), bridge.executor.executed);
+        }
+    }
+
+    @Test
+    public void aReloadCountsForARequestThatIsStillArriving() throws Exception {
+        String limits = "rate-limits: {}\n";
+        for (String[] change : new String[][] { // security.yaml, policies.yaml, why it is refused
+                {"ips:\n  mode: whitelist\n  list: [203.0.113.7]\n", ADMIN, "\"ip_not_allowed\""},
+                {"ips:\n  mode: blacklist\n  list: [127.0.0.0/8]\n", ADMIN, "\"ip_not_allowed\""},
+                {limits, ADMIN + "  allowed-ips: [203.0.113.7]\n", "\"ip_not_allowed_for_token\""},
+                {limits, ADMIN + "  allowed-commands: [list]\n", "\"command_not_allowed\""},
+                {limits, "- id: other\n  permissions: [\"*\"]\n", "lacks permission"}}) {
+            try (TestBridge bridge = new TestBridge(ADMIN); Socket socket = connect(bridge)) {
+                SignedHttp.Signed signed = bridge.client("admin").sign("POST", "/server/run", OP);
+                socket.setSoTimeout(5_000);
+                socket.getOutputStream().write(("POST /server/run HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: " + OP.length() + "\r\nX-Auth-Id: " + signed.tokenId
+                        + "\r\nX-Auth-Timestamp: " + signed.timestamp + "\r\nX-Auth-Nonce: " + signed.nonce + "\r\nX-Auth-Signature: " + signed.signature + "\r\n\r\n{").getBytes(StandardCharsets.US_ASCII));
+                eventually(() -> workers(bridge).getActiveCount() == 1, () -> workers(bridge));
+                Thread.sleep(200); // until it is past the IP filter, waiting for the body
+                bridge.policies(change[1]);
+                security(bridge, change[0]);
+                socket.getOutputStream().write(OP.substring(1).getBytes(StandardCharsets.US_ASCII));
+                String answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertTrue(answer.startsWith("HTTP/1.1 403") && answer.contains(change[2]), answer);
+                assertEquals(List.of(), bridge.executor.executed);
+            }
+        }
+    }
+
+    @Test
+    public void aReplayKeepsToThePermissionsOfTheMoment() throws Exception {
+        // Regression: what a client gets was settled at the start, and chat went on for as long as it took to read it.
+        String reader = "- id: reader\n  permissions: [events.read, events.chat]\n";
+        try (TestBridge bridge = new TestBridge(reader)) {
+            for (int i = 0; i < 1000; i++) GameEvents.get().playerChat(STEVE, "\u20ac".repeat(4096)); // 12 MB, more than the buffers in between hold
+            try (var stream = BridgeServerIntegrationTest.SseReader.open(bridge.client("reader"), "/server/events?history=all", null)) {
+                Thread.sleep(300); // until the buffers are full
+                bridge.policies(reader.replace(", events.chat", ""));
+                assertTrue(bridge.server.reloadConfig());
+                int chat = 0;
+                var event = stream.next();
+                for (; event.event.equals("player_chat"); event = stream.next()) chat++;
+                assertEquals("ready", event.event, "without chat, the stream goes on");
+                assertTrue(chat > 0 && chat < 1000, chat + " messages");
+                assertEquals(chat, event.data.get("replayed").getAsInt());
+                GameEvents.get().playerChat(STEVE, "no longer for this client");
+                GameEvents.get().playerJoin(ALEX, 1);
+                assertEquals("player_join", stream.next().event);
             }
         }
     }

@@ -65,6 +65,15 @@ public final class BridgeServer {
      */
     private static final String MAX_REQUEST_SECONDS = "10";
 
+    /**
+     * How many connections can be open at once; the JDK closes any more at once, but has no limit
+     * by default. Each is one of the files that the process may open, and the IP filter can't
+     * refuse a client that only connects: without a limit it could leave Minecraft no file to save
+     * its worlds with. Enough for {@link Workers#MAX_WORKERS} requests, all streams and the idle
+     * connections that the JDK keeps (200).
+     */
+    private static final String MAX_CONNECTIONS = "1024";
+
     /** How long {@link #stop} waits for the event streams to send their last events. */
     private static final long STREAM_FLUSH_MS = 500L;
 
@@ -100,7 +109,7 @@ public final class BridgeServer {
         if (server != null) return;
 
         String bindAddress = config.getBindAddress() != null && !config.getBindAddress().isBlank() ? config.getBindAddress() : "127.0.0.1";
-        limitRequestTime();
+        limitConnections();
         try {
             server = HttpServer.create(new InetSocketAddress(bindAddress, config.getPort()), 0);
         } catch (IOException | IllegalArgumentException e) {
@@ -173,10 +182,10 @@ public final class BridgeServer {
      * Read once per JVM, when the first {@code HttpServer} is created, and shared with other
      * plugins that use it. A value the administrator set wins.
      */
-    private static void limitRequestTime() {
-        if (System.getProperty("sun.net.httpserver.maxReqTime") == null) {
-            System.setProperty("sun.net.httpserver.maxReqTime", MAX_REQUEST_SECONDS);
-        }
+    private static void limitConnections() {
+        Map.of("sun.net.httpserver.maxReqTime", MAX_REQUEST_SECONDS, "jdk.httpserver.maxConnections", MAX_CONNECTIONS).forEach((name, value) -> {
+            if (System.getProperty(name) == null) System.setProperty(name, value);
+        });
     }
 
     private void warnAboutExposure(InetSocketAddress address) {
@@ -264,10 +273,13 @@ public final class BridgeServer {
 
         @Override
         public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
-            RequestState.of(exchange).setRemoteIp(HttpUtil.resolveRemoteIp(exchange, config));
-            warnAboutProxy(exchange);
             try {
+                RequestState.of(exchange).setRemoteIp(HttpUtil.resolveRemoteIp(exchange, config));
+                warnAboutProxy(exchange);
                 chain.doFilter(exchange);
+            } catch (Error e) {
+                // The JDK would neither answer nor ever close the connection.
+                HttpUtil.internalError(exchange, e, logger, config);
             } finally {
                 RequestState.clear();
             }
@@ -314,10 +326,10 @@ public final class BridgeServer {
 
         @Override
         public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
-            if (config == null || !config.isRemoteAllowed(HttpUtil.remoteIp(exchange))) {
+            if (config == null || !RequestState.of(exchange).rules(config).allowsAddress(HttpUtil.remoteIp(exchange))) {
                 AuditLogger.logRejected(config != null ? config.getConfigDir() : null, exchange.getRequestURI().getRawPath(), exchange.getRequestMethod(),
                         HttpUtil.remoteIp(exchange), exchange.getRequestHeaders().getFirst("X-Auth-Id"), "ip_not_allowed");
-                HttpUtil.error(exchange, 403, "forbidden", "Remote IP not allowed by policy", config, "ip_not_allowed");
+                HttpUtil.error(exchange, 403, "forbidden", HttpUtil.IP_NOT_ALLOWED, config, "ip_not_allowed");
                 return;
             }
             chain.doFilter(exchange);

@@ -7,7 +7,7 @@ import com.hungerbridge.common.stream.LogDistributor;
 import com.hungerbridge.common.stream.LogEvent;
 import com.sun.net.httpserver.HttpExchange;
 
-import java.util.function.Predicate;
+import java.util.function.BiPredicate;
 
 /**
  * {@code GET /server/stream} — the console as {@code log} events with {@code level},
@@ -20,7 +20,7 @@ public final class StreamHandler extends SseHandler<LogEvent> {
     }
 
     @Override
-    Predicate<LogEvent> filter(HttpExchange ex) {
-        return event -> true;
+    BiPredicate<LogEvent, Config.Rules> filter(HttpExchange ex) {
+        return (event, rules) -> true;
     }
 }

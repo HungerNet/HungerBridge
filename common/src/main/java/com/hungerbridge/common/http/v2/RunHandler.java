@@ -11,6 +11,7 @@ import com.hungerbridge.common.TokensConfig;
 import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.http.RequestState;
 import com.hungerbridge.common.security.Permissions;
 import com.sun.net.httpserver.HttpExchange;
 
@@ -54,7 +55,7 @@ public final class RunHandler extends ApiHandler {
         }
         boolean showConsole = optBoolean(body, "show_console", false);
         String tokenId = HttpUtil.authTokenId(ex);
-        TokensConfig.TokenPolicy policy = HttpUtil.policy(HttpUtil.authToken(ex), config);
+        TokensConfig.TokenPolicy policy = HttpUtil.policy(HttpUtil.authToken(ex), RequestState.of(ex).rules(config));
         if (policy != null && policy.allowedCommands != null && !policy.allowedCommands.permits(command)) {
             HttpUtil.error(ex, 403, "forbidden", "The token's policy does not allow this command. It allows: "
                     + String.join(", ", policy.allowedCommands.names()), config, "command_not_allowed");

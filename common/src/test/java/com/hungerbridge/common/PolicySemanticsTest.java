@@ -63,7 +63,7 @@ public final class PolicySemanticsTest {
         token.policyId = "admin";
         token.permissions = List.of("auth.check");
 
-        var merged = HttpUtil.mergedPermissions(token, config);
+        var merged = HttpUtil.mergedPermissions(token, config.rules());
         assertTrue(merged.contains("*"));
         assertTrue(merged.contains("auth.check"));
         assertTrue(Permissions.matches("auth.check", merged));
@@ -85,7 +85,7 @@ public final class PolicySemanticsTest {
                     rps: 2
                 """);
 
-        RateLimits cfg = Config.load(dir, null).getRateLimitSettings();
+        RateLimits cfg = Config.load(dir, null).getSecurity().rateLimits();
         assertEquals(20, cfg.perIp().burst());
         assertEquals(10, cfg.perIp().rps());
         assertEquals(10, cfg.perToken().burst());

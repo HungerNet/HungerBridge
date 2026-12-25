@@ -197,6 +197,10 @@ def consoleChecks(server: Server, loader: str, minecraft: str) -> None:
     server.waitFor(r"Seed: \[", 15, mark)
     check(True, "show_console=True echoes the feedback to the console")
 
+    for command, mistake in (("seed extra", "Incorrect argument for command"), ("no-such-command", "Unknown or incomplete command")):
+        output = client.runCommand(command)
+        check(output.startswith(mistake) and output.endswith(command + "<--[HERE]"), f"a mistake is answered like on the console ({output!r})")
+
     marker = f"boot-{uuid.uuid4().hex[:8]}"
     mark = server.mark()
     client.log(message=f"{marker} example message", level="CUSTOMLEVEL", thread="CustomThread", logger="CustomLogger")

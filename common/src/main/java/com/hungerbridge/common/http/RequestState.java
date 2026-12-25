@@ -1,6 +1,7 @@
 package com.hungerbridge.common.http;
 
 import com.google.gson.JsonObject;
+import com.hungerbridge.common.Config;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
 
@@ -25,6 +26,7 @@ public final class RequestState {
     private static final ThreadLocal<RequestState> CURRENT = new ThreadLocal<>();
 
     private final HttpExchange exchange;
+    private Config.Rules rules;
     boolean responded;
     String remoteIp;
     JsonObject json;
@@ -52,6 +54,19 @@ public final class RequestState {
 
     public static void clear() {
         CURRENT.remove();
+    }
+
+    /** The rules that judge this request, also if the configuration is reloaded meanwhile. */
+    public Config.Rules rules(Config config) {
+        if (rules == null) rules = config.rules();
+        return rules;
+    }
+
+    /** From now on the current rules count. Returns whether they are others than before. */
+    boolean renewRules(Config config) {
+        Config.Rules before = rules(config);
+        rules = config.rules();
+        return rules != before;
     }
 
     /** Set once per request by {@code BridgeServer}'s outermost filter. */

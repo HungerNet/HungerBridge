@@ -7,13 +7,16 @@ import java.util.StringTokenizer;
  * Minimal IP/CIDR matcher supporting IPv4 CIDR (e.g. 192.0.2.0/24) and exact IPs.
  */
 public final class IpMatcher {
+    /** Longer than any address, zone included. The pattern takes quadratic time, and a header can have hundreds of thousands of characters. */
+    private static final int MAX_LENGTH = 100;
+
     /** Characters of IPv4/IPv6 literals, so that checking one never asks a name server. */
     private static final java.util.regex.Pattern LITERAL =
             java.util.regex.Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(%[0-9A-Za-z_.-]+)?");
 
     /** True for an IPv4 or IPv6 address (not a host name). */
     public static boolean isAddress(String ip) {
-        if (ip == null || !LITERAL.matcher(ip).matches()) return false;
+        if (ip == null || ip.length() > MAX_LENGTH || !LITERAL.matcher(ip).matches()) return false;
         try {
             InetAddress.getByName(ip);
             return true;

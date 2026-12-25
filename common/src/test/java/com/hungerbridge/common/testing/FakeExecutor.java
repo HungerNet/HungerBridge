@@ -30,6 +30,8 @@ public class FakeExecutor implements CommandExecutor {
     public volatile Map<String, Integer> chunks = worlds(441);
     public volatile Map<String, Integer> entities = worlds(12);
     public volatile String weather = "clear";
+    /** What {@link #run} throws, if anything. */
+    public volatile Throwable failure;
     public final FakePlayers playerManager = new FakePlayers();
     private final Consumer<String> console;
     private final long startedAt = System.currentTimeMillis();
@@ -56,6 +58,8 @@ public class FakeExecutor implements CommandExecutor {
         executed.add(command);
         showConsoleFlags.add(showConsole);
         String cmd = command.startsWith("/") ? command.substring(1) : command;
+        if (failure instanceof Error e) throw e;
+        if (failure instanceof RuntimeException e) throw e;
         if (cmd.equals(TIMEOUT_COMMAND)) throw new ServerTimeoutException(COMMAND_TIMEOUT_MS, false);
         List<String> feedback;
         if (cmd.equals("list")) {

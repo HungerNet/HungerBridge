@@ -1,7 +1,6 @@
 package com.hungerbridge.common;
 
 import com.hungerbridge.common.security.IpMatcher;
-import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -28,6 +27,18 @@ import java.util.Map;
  */
 public final class Config {
 
+    /**
+     * What decides whether a request is allowed. A reload replaces all of it in one step, and a
+     * request is judged by one of these: half of the old and half of the new configuration can
+     * allow what neither of them does.
+     */
+    public record Rules(SecurityConfig security, TokensConfig policies) {
+        /** Fails closed: anything but an IP address is refused, also in blacklist mode. */
+        public boolean allowsAddress(String remoteIp) {
+            return IpMatcher.isAddress(remoteIp) && IpMatcher.matchesAny(security.ips(), remoteIp) != security.blacklist();
+        }
+    }
+
     private final Path configDir;
     private final int port;
     private final String bindAddress;
@@ -35,8 +46,7 @@ public final class Config {
     private volatile int playersMaxList;
     private volatile boolean debug;
     private volatile double tpsAlertThreshold;
-    private volatile SecurityConfig security = SecurityConfig.refuseEveryone();
-    private volatile TokensConfig tokensConfig = TokensConfig.empty();
+    private volatile Rules rules = new Rules(SecurityConfig.refuseEveryone(), TokensConfig.empty());
 
     // set by the platform after loading
     private String platform = "unknown";
@@ -69,16 +79,19 @@ public final class Config {
             cfg.apply(main);
             // An unusable file must never grant more than its administrator wrote. "Localhost only" would:
             // behind a proxy on this machine every client is local.
+            SecurityConfig security = SecurityConfig.refuseEveryone();
+            TokensConfig policies = TokensConfig.empty();
             try {
-                cfg.security = readSecurity(configDir, logger);
+                security = readSecurity(configDir, logger);
             } catch (IOException | RuntimeException e) {
                 if (logger != null) logger.error("The API refuses every request until this is fixed and \"/hb reload\" is run: " + e.getMessage());
             }
             try {
-                cfg.tokensConfig = TokensConfig.load(configDir, logger);
+                policies = TokensConfig.load(configDir, logger);
             } catch (IOException e) {
                 if (logger != null) logger.error("No token has permissions until this is fixed and reloaded: " + e.getMessage());
             }
+            cfg.rules = new Rules(security, policies);
             return cfg;
         } catch (IOException e) {
             throw new RuntimeException("Failed to load HungerBridge config from " + configDir, e);
@@ -88,15 +101,13 @@ public final class Config {
     /** Re-reads the files. Returns false and keeps <b>all</b> previous values if any file is invalid. */
     public synchronized boolean reload(Logger logger) {
         Map<String, Object> main;
-        SecurityConfig newSecurity;
-        TokensConfig newPolicies;
+        Rules newRules;
         int newPort;
         try {
             main = readMain(configDir.resolve("config.yaml"), logger);
             if (main == null) throw new IOException("config.yaml must be a YAML mapping");
             newPort = port(main, port, configDir.resolve("config.yaml"));
-            newSecurity = readSecurity(configDir, logger);
-            newPolicies = TokensConfig.load(configDir, logger);
+            newRules = new Rules(readSecurity(configDir, logger), TokensConfig.load(configDir, logger));
         } catch (IOException | RuntimeException e) {
             if (logger != null) logger.warn("Nothing was reloaded, the previous configuration stays active: " + e.getMessage());
             return false;
@@ -105,8 +116,7 @@ public final class Config {
         if (newPort != port || !newBind.equals(bindAddress)) {
             if (logger != null) logger.warn("port and bind-address changes take effect after a server restart");
         }
-        security = newSecurity;
-        tokensConfig = newPolicies;
+        rules = newRules;
         apply(main);
         if (logger != null) logger.info("Configuration reloaded");
         return true;
@@ -124,7 +134,7 @@ public final class Config {
     private void configureTokenManager() {
         if (tokenManager == null) return;
         tokenManager.setDebug(debug);
-        tokenManager.setAllowedSkewSeconds(security.skewSeconds());
+        tokenManager.setAllowedSkewSeconds(rules.security().skewSeconds());
     }
 
     private static int port(Map<String, Object> main, int fallback, Path file) {
@@ -193,13 +203,8 @@ public final class Config {
         if (logger != null && !copied.isEmpty()) logger.info("Created default " + String.join(", ", copied) + " in " + dir);
     }
 
-    /** Fails closed: anything but an IP address is refused, also in blacklist mode. */
-    public boolean isRemoteAllowed(String remoteIp) {
-        if (!IpMatcher.isAddress(remoteIp)) return false;
-        SecurityConfig current = security;
-        return IpMatcher.matchesAny(current.ips(), remoteIp) != current.blacklist();
-    }
-
+    /** The current ones; what judges a request takes them from its {@code RequestState}. */
+    public Rules rules() { return rules; }
     public Path getConfigDir() { return configDir; }
     public int getPort() { return port; }
     public String getBindAddress() { return bindAddress; }
@@ -207,9 +212,8 @@ public final class Config {
     public boolean isDebug() { return debug; }
     /** 0 = no alerts. */
     public double getTpsAlertThreshold() { return tpsAlertThreshold; }
-    public SecurityConfig getSecurity() { return security; }
-    public RateLimits getRateLimitSettings() { return security.rateLimits(); }
-    public TokensConfig getTokensConfig() { return tokensConfig; }
+    public SecurityConfig getSecurity() { return rules.security(); }
+    public TokensConfig getTokensConfig() { return rules.policies(); }
 
     public String getPlatform() { return platform; }
     public String getMinecraftVersion() { return minecraftVersion; }

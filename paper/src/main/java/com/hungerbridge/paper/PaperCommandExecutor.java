@@ -5,9 +5,14 @@ import com.hungerbridge.common.ServerTask;
 import com.hungerbridge.common.ServerTimeoutException;
 import com.hungerbridge.common.players.PlayerManager;
 import com.hungerbridge.paper.scheduler.PlatformScheduler;
-import org.bukkit.Bukkit;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import io.papermc.paper.command.brigadier.MessageComponentSerializer;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.command.CommandException;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
@@ -57,13 +62,43 @@ public final class PaperCommandExecutor implements CommandExecutor {
         // Fabric's performPrefixedCommand accepts "/list" and "list"; Bukkit only the latter.
         String commandLine = command.startsWith("/") ? command.substring(1) : command;
         try {
-            scheduler.submitGlobal(() -> Bukkit.dispatchCommand(sender, commandLine)).await(COMMAND_TIMEOUT_MS);
+            scheduler.submitGlobal(() -> {
+                dispatch(sender, commandLine);
+                return null;
+            }).await(COMMAND_TIMEOUT_MS);
         } catch (ExecutionException e) {
-            throw new IllegalStateException("Command failed: " + command, e.getCause());
+            throw new IllegalStateException("The command failed", e.getCause());
         }
         synchronized (lines) {
             return List.copyOf(lines);
         }
+    }
+
+    /**
+     * Like typing {@code command} on the console, which says what is wrong with an unknown or a
+     * mistyped one. Bukkit returns {@code false} for the former and throws for the latter.
+     */
+    private static void dispatch(CommandSender sender, String command) {
+        // White space as Bukkit sees it. With a newline, the rest could pass for a line of the console.
+        String line = command.replaceAll("[\\s\\u00a0]+", " ").strip();
+        try {
+            if (line.isEmpty() || !Bukkit.dispatchCommand(sender, command)) {
+                complain(sender, Component.translatable("command.unknown.command"), line, 0);
+            }
+        } catch (CommandException e) {
+            if (!(e.getCause() instanceof CommandSyntaxException mistake)) throw e;
+            complain(sender, MessageComponentSerializer.message().deserialize(mistake.getRawMessage()), mistake.getInput(), mistake.getCursor());
+        }
+    }
+
+    /** Minecraft's two messages: what is wrong, and the command from ten characters before the mistake on. */
+    private static void complain(CommandSender sender, Component message, String input, int cursor) {
+        Component red = Component.empty().color(NamedTextColor.RED);
+        sender.sendMessage(red.append(message));
+        if (input == null || cursor < 0) return;
+        int start = Math.max(0, Math.min(input.length(), cursor) - 10);
+        sender.sendMessage(red.append(Component.text((start > 0 ? "..." : "") + input.substring(start)))
+                .append(Component.translatable("command.context.here")));
     }
 
     // --- TPS / MSPT -------------------------------------------------------------------

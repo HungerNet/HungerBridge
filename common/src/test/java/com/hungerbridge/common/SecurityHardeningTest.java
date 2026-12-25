@@ -159,8 +159,8 @@ public final class SecurityHardeningTest {
 
         start("ips: [\n", POLICIES);
         SignedHttp admin = token("a", "admin");
-        assertFalse(config.isRemoteAllowed("127.0.0.1"), "behind a proxy, everyone is 127.0.0.1");
-        assertFalse(config.isRemoteAllowed("10.0.0.1"));
+        assertFalse(config.rules().allowsAddress("127.0.0.1"), "behind a proxy, everyone is 127.0.0.1");
+        assertFalse(config.rules().allowsAddress("10.0.0.1"));
         assertTrue(admin.get("/ping").body.contains("ip_not_allowed"));
         Files.writeString(dir.resolve("security.yaml"), LIMITS);
         assertTrue(config.reload(logger));
@@ -207,15 +207,15 @@ public final class SecurityHardeningTest {
             else Files.writeString(dir.resolve("security.yaml"), mistake.getKey());
             assertFalse(config.reload(logger), mistake.getKey());
             assertTrue(logged.get(logged.size() - 1).contains(mistake.getValue()), logged.get(logged.size() - 1));
-            assertFalse(config.isRemoteAllowed("198.51.100.1"));
+            assertFalse(config.rules().allowsAddress("198.51.100.1"));
             assertEquals(List.of("127.0.0.1"), config.getSecurity().trustedProxies());
         }
 
         for (String valid : List.of(proxy + black, proxy + white, "trusted-proxies:\nips:\n", "skew-seconds: 300\n")) {
             Files.writeString(dir.resolve("security.yaml"), valid);
             assertTrue(config.reload(logger), valid);
-            assertFalse(config.isRemoteAllowed("198.51.100.1"), valid);
-            assertTrue(config.isRemoteAllowed("127.0.0.1"), valid);
+            assertFalse(config.rules().allowsAddress("198.51.100.1"), valid);
+            assertTrue(config.rules().allowsAddress("127.0.0.1"), valid);
         }
     }
 

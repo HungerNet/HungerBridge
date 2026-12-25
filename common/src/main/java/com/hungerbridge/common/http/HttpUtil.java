@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.stream.JsonReader;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Json;
+import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.SecurityConfig;
 import com.hungerbridge.common.TokensConfig;
 import com.hungerbridge.common.security.IpMatcher;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 
 /**
  * Request/response helpers shared by all endpoints: body parsing, HMAC authentication,
@@ -54,6 +56,8 @@ public final class HttpUtil {
     static final int MAX_QUERY_PARAMETERS = 64;
     /** Addresses of {@code client-ip-header} that are looked at, from the right. */
     private static final int MAX_PROXIES = 32;
+    /** The message of a 403 by the IP filter. */
+    public static final String IP_NOT_ALLOWED = "Remote IP not allowed by policy";
 
     private HttpUtil() {}
 
@@ -167,8 +171,9 @@ public final class HttpUtil {
      */
     public static String resolveRemoteIp(HttpExchange ex, Config config) {
         String peer = peerIp(ex);
-        SecurityConfig security = config == null ? null : config.getSecurity();
-        if (security == null || !IpMatcher.matchesAny(security.trustedProxies(), peer)) return peer;
+        if (config == null) return peer;
+        SecurityConfig security = RequestState.of(ex).rules(config).security();
+        if (!IpMatcher.matchesAny(security.trustedProxies(), peer)) return peer;
         List<String> values = ex.getRequestHeaders().get(security.clientIpHeader());
         if (values == null || values.isEmpty()) return peer;
         String[] hops = String.join(",", values).split(",", -1);
@@ -195,14 +200,16 @@ public final class HttpUtil {
      * Writes the 429 response itself; returns {@code true} if the request may proceed.
      */
     public static boolean allowAddress(HttpExchange ex, Config config) throws IOException {
-        RateLimits s = config == null ? null : config.getRateLimitSettings();
-        return s == null || allow(ex, consume("ip", IpMatcher.client(remoteIp(ex)), s.perIp()));
+        return config == null || allow(ex, consume("ip", IpMatcher.client(remoteIp(ex)), rateLimits(ex, config).perIp()));
     }
 
     /** The additional limit of {@code /pickup}; like {@link #allowAddress}. */
     public static boolean allowPickup(HttpExchange ex, Config config) throws IOException {
-        RateLimits s = config == null ? null : config.getRateLimitSettings();
-        return s == null || allow(ex, consume("pickup", IpMatcher.client(remoteIp(ex)), s.pickup()));
+        return config == null || allow(ex, consume("pickup", IpMatcher.client(remoteIp(ex)), rateLimits(ex, config).pickup()));
+    }
+
+    private static RateLimits rateLimits(HttpExchange ex, Config config) {
+        return RequestState.of(ex).rules(config).security().rateLimits();
     }
 
     private static boolean allow(HttpExchange ex, long wait) throws IOException {
@@ -285,9 +292,17 @@ public final class HttpUtil {
         String nonce = ex.getRequestHeaders().getFirst("X-Auth-Nonce");
         String signature = ex.getRequestHeaders().getFirst("X-Auth-Signature");
         String version = ex.getRequestHeaders().getFirst("X-Auth-Version");
+        // The IP filter saw the request before its body, which can take seconds to arrive.
+        RequestState state = RequestState.of(ex);
+        boolean reloaded = state.renewRules(config);
+        Config.Rules rules = state.rules(config);
+        if (reloaded) {
+            state.remoteIp = resolveRemoteIp(ex, config);
+            if (!rules.allowsAddress(state.remoteIp)) return AuthResult.fail(403, "forbidden", "ip_not_allowed");
+        }
         boolean signsQuery = version != null && "2".equals(version.trim());
         if (version != null && !signsQuery && !"1".equals(version.trim())) return AuthResult.fail(401, "unauthorized", "auth_version_unsupported");
-        if (!signsQuery && config.getSecurity().minAuthVersion() > 1) return AuthResult.fail(401, "unauthorized", "auth_version_too_old");
+        if (!signsQuery && rules.security().minAuthVersion() > 1) return AuthResult.fail(401, "unauthorized", "auth_version_too_old");
 
         String rawQuery = ex.getRequestURI().getRawQuery();
         String query = "";
@@ -309,11 +324,11 @@ public final class HttpUtil {
         TokenManager.VerifyResult vr = tm.verifySignature(tokenId, timestamp, nonce, signature, signed, 0L);
         if (vr == TokenManager.VerifyResult.OK) vr = tm.check(tokenId, salt, nonce);
         if (vr == TokenManager.VerifyResult.OK) {
-            TokensConfig.TokenPolicy policy = policy(token, config);
+            TokensConfig.TokenPolicy policy = policy(token, rules);
             if (policy != null && !policy.allowsAddress(remoteIp(ex))) {
                 return refuse(ex, tokenId, AuthResult.fail(403, "forbidden", "ip_not_allowed_for_token"));
             }
-            long wait = consume("token", tokenId, tokenRateLimit(policy, config));
+            long wait = consume("token", tokenId, tokenRateLimit(policy, rules));
             if (wait > 0L) {
                 AuthResult r = AuthResult.fail(429, "rate_limited", null);
                 r.retryAfterSeconds = wait;
@@ -338,7 +353,6 @@ public final class HttpUtil {
                 return AuthResult.fail(401, "unauthorized", "invalid_credentials");
         }
 
-        RequestState state = RequestState.of(ex);
         state.tokenId = tokenId;
         state.token = token;
         state.salt = salt;
@@ -364,7 +378,7 @@ public final class HttpUtil {
         }
         String message = switch (r.status) {
             case 401 -> "Authentication required";
-            case 403 -> "The token's policy does not allow this address";
+            case 403 -> "ip_not_allowed".equals(r.reason) ? IP_NOT_ALLOWED : "The token's policy does not allow this address";
             default -> "Authentication unavailable";
         };
         error(ex, r.status, r.error, message, null, r.reason);
@@ -379,22 +393,22 @@ public final class HttpUtil {
     // ------------------------------------------------------------------------------------
 
     /** The policy of {@code token}; {@code null} if it has none, or one that doesn't exist. */
-    public static TokensConfig.TokenPolicy policy(TokenManager.Token token, Config config) {
-        return token == null || config == null || config.getTokensConfig() == null ? null : config.getTokensConfig().getPolicy(token.policyId);
+    public static TokensConfig.TokenPolicy policy(TokenManager.Token token, Config.Rules rules) {
+        return token == null ? null : rules.policies().getPolicy(token.policyId);
     }
 
     /** The limit per token under {@code policy}, which may be null. */
-    public static RateLimits.Bucket tokenRateLimit(TokensConfig.TokenPolicy policy, Config config) {
-        return policy != null && policy.rateLimit != null ? policy.rateLimit : config.getRateLimitSettings().perToken();
+    public static RateLimits.Bucket tokenRateLimit(TokensConfig.TokenPolicy policy, Config.Rules rules) {
+        return policy != null && policy.rateLimit != null ? policy.rateLimit : rules.security().rateLimits().perToken();
     }
 
     /**
      * Token permissions + policy permissions. None if the token's policy doesn't exist: nobody
      * knows what the policy took away from it.
      */
-    public static List<String> mergedPermissions(TokenManager.Token token, Config config) {
+    public static List<String> mergedPermissions(TokenManager.Token token, Config.Rules rules) {
         LinkedHashSet<String> perms = new LinkedHashSet<>();
-        TokensConfig.TokenPolicy policy = policy(token, config);
+        TokensConfig.TokenPolicy policy = policy(token, rules);
         if (token != null && policy == null && !isBlank(token.policyId)) return List.of();
         if (token != null && token.permissions != null) perms.addAll(token.permissions);
         if (policy != null) perms.addAll(policy.permissions);
@@ -415,26 +429,26 @@ public final class HttpUtil {
         if (token == null) return false;
         // Fully-qualified nodes only (must contain a dot).
         if (action == null || action.isBlank() || !action.contains(".")) return false;
-        return Permissions.matches(action, mergedPermissions(token, config));
+        return Permissions.matches(action, mergedPermissions(token, RequestState.of(ex).rules(config)));
     }
 
     /**
-     * A check to repeat while a request goes on for longer than its authentication should
-     * count (streams): the token still has the same secret, is neither revoked nor expired, has
-     * {@code permission}, and the client's address is still allowed, by its policy too.
+     * A check to repeat, with the rules of that moment, while a request goes on for longer than
+     * its authentication should count (streams): the token still has the same secret, is neither
+     * revoked nor expired, has {@code permission}, and the client's address is still allowed, by
+     * its policy too.
      */
-    public static java.util.function.BooleanSupplier stillAuthorized(HttpExchange ex, Config config, String permission) {
+    public static Predicate<Config.Rules> stillAuthorized(HttpExchange ex, Config config, String permission) {
         TokenManager.Token token = authToken(ex);
         String salt = RequestState.of(ex).salt;
         String ip = remoteIp(ex);
-        return () -> isUsableFrom(ip, token, salt, config)
-                && Permissions.matches(permission, mergedPermissions(token, config))
-                && config.isRemoteAllowed(ip);
-    }
-
-    private static boolean isUsableFrom(String ip, TokenManager.Token token, String salt, Config config) {
-        TokensConfig.TokenPolicy policy = policy(token, config);
-        return config.getTokenManager().isUsable(token.id, salt) && (policy == null || policy.allowsAddress(ip));
+        return rules -> {
+            TokensConfig.TokenPolicy policy = policy(token, rules);
+            return config.getTokenManager().isUsable(token.id, salt)
+                    && (policy == null || policy.allowsAddress(ip))
+                    && Permissions.matches(permission, mergedPermissions(token, rules))
+                    && rules.allowsAddress(ip);
+        };
     }
 
     // ------------------------------------------------------------------------------------
@@ -576,6 +590,19 @@ public final class HttpUtil {
         } catch (IOException e) {
             throw new ClientGoneException(e);
         }
+    }
+
+    /**
+     * For what nobody expected: logs it with its causes, on one line whatever a client got into
+     * them, and answers with a 500, or hangs up if there has been an answer.
+     */
+    public static void internalError(HttpExchange ex, Throwable e, Logger logger, Config config) throws IOException {
+        StringBuilder line = new StringBuilder("Unhandled error in ").append(requestPath(ex)).append(": ").append(e);
+        Throwable cause = e.getCause();
+        for (int i = 0; i < 5 && cause != null; i++, cause = cause.getCause()) line.append(", caused by ").append(cause);
+        if (logger != null) logger.error(line.toString().replaceAll("\\p{Cc}+", " "));
+        if (hasResponded(ex)) ex.close();
+        else error(ex, 500, "internal_error", "Internal server error", config);
     }
 
     public static void error(HttpExchange ex, int status, String err, String msg, Config config) throws IOException {

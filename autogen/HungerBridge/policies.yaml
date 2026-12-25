@@ -14,7 +14,9 @@
 # give it only to clients that may do everything. "server.*" does not include
 # server.run and server.stop, and "players.*" not kick, ban, whitelist and message;
 # they must be listed by name. "players.*" does include players.info, which tells where
-# a player is, and "events.*" the chat. /auth/check is available to every valid token.
+# a player is, and "events.*" the chat. server.stream, also in "server.*", is the whole
+# console with the chat and the players' IP addresses. /auth/check is available to every
+# valid token.
 #
 # A policy can also limit its tokens (all optional):
 #   allowed-ips: [203.0.113.7, 10.0.1.0/24]   where they may connect from, in addition

@@ -1,5 +1,31 @@
 # Changelog
 
+## 5-alpha.12: security fixes
+
+### Security
+* **Anyone who could reach the API could keep Minecraft from saving its worlds.** The server had no limit for open
+  connections, and the IP filter can't refuse one that sends nothing. Each takes one of the files the process may open:
+  where that is 4096, as on many Linux systems, 4000 connections opened within two seconds were enough. Until they were
+  closed, Minecraft got `Too many open files`, and the log grew by 20 MB per second. At most 1024 connections can be
+  open at once now. By default, only programs on the same machine can reach the API; see *Remote access* in the README.
+* **During `/hb reload`, a token could do what neither the old nor the new files allow.** Every check read the policies
+  anew, so a request could pass one of them with the old and the next one with the new version. If a policy had
+  `allowed-commands` before and `allowed-ips` after, `op` could go through. A request is judged by one version now, and
+  by the new one if the reload comes before the end of its body.
+* Smaller ones:
+  * After its jar was replaced while the server was running, HungerBridge gave no answers any more, and every request
+    left a connection that was never closed. The same went for other errors of that kind. They are a 500 now.
+  * With `trusted-proxies`, whoever sends requests from a proxy's address could keep a CPU core busy for half a minute
+    with one long `X-Forwarded-For`, also without a token. Clients behind nginx, Caddy, HAProxy or Varnish could not.
+  * On Paper, Purpur and Folia, a newline in a command that failed could add a line to the console that looks like others.
+  * `/server/events` went on repeating older chat messages after its token had lost the permission for them.
+
+### Fixed
+* **On Paper, Purpur and Folia, a mistyped command was a 500 `internal_error`**, and so was one that failed, such as
+  `give` for a player who is not online. An unknown one had an empty output. All have Minecraft's message as output now,
+  as on Fabric and NeoForge.
+* The log line about a 500 names the causes as well.
+
 ## 5-alpha.11: security fixes
 
 ### Security
