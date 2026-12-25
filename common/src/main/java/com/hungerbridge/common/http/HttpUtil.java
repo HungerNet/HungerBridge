@@ -343,6 +343,11 @@ public final class HttpUtil {
                 return AuthResult.fail(401, "unauthorized", "timestamp_out_of_range");
             case NONCE_REPLAY: // whoever sent it need not hold the secret
                 return AuthResult.fail(401, "unauthorized", "nonce_replay");
+            case TOO_MANY: {
+                AuthResult r = AuthResult.fail(429, "rate_limited", null);
+                r.retryAfterSeconds = 60L; // the older ones are forgotten once a minute
+                return refuse(ex, tokenId, r);
+            }
             case REVOKED:
                 return refuse(ex, tokenId, AuthResult.fail(401, "unauthorized", "token_revoked"));
             case EXPIRED:

@@ -34,7 +34,9 @@ public final class Nonces {
     public static void addExpired(TokenManager tokens) throws ReflectiveOperationException {
         Constructor<?> expiry = Class.forName(guard(tokens).getClass().getName() + "$Expiry").getDeclaredConstructors()[0];
         expiry.setAccessible(true);
-        remembered(tokens).put("expired-nonce", expiry.newInstance(System.currentTimeMillis() / 1000L - 10L, System.nanoTime() - 1L));
+        Constructor<?> share = Class.forName(guard(tokens).getClass().getName() + "$Share").getDeclaredConstructors()[0];
+        share.setAccessible(true);
+        remembered(tokens).put("expired-nonce", expiry.newInstance(System.currentTimeMillis() / 1000L - 10L, System.nanoTime() - 1L, share.newInstance()));
     }
 
     public static void sweep(TokenManager tokens) throws ReflectiveOperationException {

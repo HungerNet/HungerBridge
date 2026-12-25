@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -24,6 +25,8 @@ import java.util.function.LongSupplier;
 final class ReplayGuard {
 
     static final long DEFAULT_SKEW_SECONDS = 300L;
+    /** About what a nonce takes in memory. */
+    private static final long BYTES_PER_NONCE = 256L;
 
     /**
      * When a nonce can be forgotten: after both times. The clock alone doesn't decide, because a
@@ -31,8 +34,14 @@ final class ReplayGuard {
      *
      * @param expiry    epoch second from which on the request is too old
      * @param keepUntil the same in {@code System.nanoTime}, which nobody can set
+     * @param share     what its token has here
      */
-    private record Expiry(long expiry, long keepUntil) {}
+    private record Expiry(long expiry, long keepUntil, Share share) {}
+
+    /** How many of the nonces are of one token. */
+    private static final class Share {
+        int nonces;
+    }
 
     private final Logger logger;
     private final JsonFile<Long> snapshot;
@@ -42,6 +51,11 @@ final class ReplayGuard {
 
     /** By {@code tokenId:nonce}. */
     private final ConcurrentHashMap<String, Expiry> nonces = new ConcurrentHashMap<>();
+    /** By token id, of those that have nonces. */
+    private final Map<String, Share> shares = new HashMap<>();
+    /** From this many on, only tokens with less than their share get another one: see {@link #claim}. */
+    private final int maxNonces;
+    private boolean warned;
     private volatile long allowedSkewSeconds = DEFAULT_SKEW_SECONDS;
     /** Requests signed before this are too old whatever the window is, see {@link #setAllowedSkewSeconds}. */
     private volatile long notBefore = 0L;
@@ -54,12 +68,22 @@ final class ReplayGuard {
 
     /** @param clock the time in epoch seconds */
     ReplayGuard(Path storageDir, Logger logger, LongSupplier clock, LongSupplier nanoTime) {
+        this(storageDir, logger, clock, nanoTime, maxNonces(Runtime.getRuntime().maxMemory()));
+    }
+
+    ReplayGuard(Path storageDir, Logger logger, LongSupplier clock, LongSupplier nanoTime, int maxNonces) {
+        this.maxNonces = maxNonces;
         this.logger = logger;
         this.clock = clock;
         this.nanoTime = nanoTime;
         this.snapshot = new JsonFile<>(storageDir.resolve("sessions.json"), new TypeToken<>() {}, logger);
         this.journal = storageDir.resolve("sessions.journal");
         load();
+    }
+
+    /** What fits in an eighth of the memory. The default rate limit of a token allows about 3000. */
+    static int maxNonces(long memory) {
+        return (int) Math.max(50_000L, Math.min(1_000_000L, memory / 8 / BYTES_PER_NONCE));
     }
 
     private void load() {
@@ -79,7 +103,11 @@ final class ReplayGuard {
         }
         // Nobody knows whether the clock is right yet. No request is valid for longer than this.
         long keepUntil = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(2 * DEFAULT_SKEW_SECONDS);
-        expiries.forEach((key, expiry) -> nonces.put(key, new Expiry(expiry, keepUntil)));
+        expiries.forEach((key, expiry) -> {
+            Share share = share(key.substring(0, Math.max(0, key.indexOf(':'))));
+            share.nonces++;
+            nonces.put(key, new Expiry(expiry, keepUntil, share));
+        });
         if (logger != null) logger.info("Loaded " + nonces.size() + " nonce sessions from: " + snapshot.path);
     }
 
@@ -88,6 +116,10 @@ final class ReplayGuard {
         long now = clock.getAsLong();
         long skew = skew(skewOverride);
         return timestamp >= now - skew && timestamp <= now + skew && timestamp >= notBefore;
+    }
+
+    int size() {
+        return nonces.size();
     }
 
     /** Whether the token used the nonce before. */
@@ -99,18 +131,38 @@ final class ReplayGuard {
         return tokenId + ":" + nonce;
     }
 
-    /** Records the nonce; false if the token used it before. */
-    synchronized boolean claim(String tokenId, String nonce, long timestamp, long skewOverride) {
+    private Share share(String tokenId) {
+        return shares.computeIfAbsent(tokenId, id -> new Share());
+    }
+
+    /**
+     * Records the nonce, unless the token used it before ({@code NONCE_REPLAY}) or there is no room
+     * ({@code TOO_MANY}), which takes more requests than a rate limit lets through. No nonce is
+     * forgotten to make room: whoever sends that many could make old requests valid again, also
+     * those of other tokens. And those go on working, because the room is shared among the tokens.
+     */
+    synchronized TokenManager.VerifyResult claim(String tokenId, String nonce, long timestamp, long skewOverride) {
         long expiry = timestamp + retention(skew(skewOverride));
         long keepUntil = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(expiry - clock.getAsLong());
         String key = key(tokenId, nonce);
-        if (nonces.putIfAbsent(key, new Expiry(expiry, keepUntil)) != null) return false;
+        if (nonces.containsKey(key)) return TokenManager.VerifyResult.NONCE_REPLAY;
+        Share share = share(tokenId);
+        if (nonces.size() >= maxNonces && share.nonces >= maxNonces / shares.size()) {
+            if (!warned && logger != null) {
+                logger.warn("Token " + tokenId + " sent so many requests that no more can be remembered: it has to wait until the older ones"
+                        + " are 5 to 10 minutes old. A rate limit in security.yaml prevents this.");
+            }
+            warned = true;
+            return TokenManager.VerifyResult.TOO_MANY;
+        }
+        share.nonces++;
+        nonces.put(key, new Expiry(expiry, keepUntil, share));
         try {
             Files.writeString(journal, expiry + " " + key + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException e) {
             if (logger != null) logger.warn("Failed to save a nonce, replay protection would not survive a restart: " + e.getMessage());
         }
-        return true;
+        return TokenManager.VerifyResult.OK;
     }
 
     /**
@@ -123,7 +175,17 @@ final class ReplayGuard {
         long time = nanoTime.getAsLong();
         // By now no window reaches back that far, unless the clock was ahead: then this would refuse everybody.
         if (time - notBeforeSince > TimeUnit.SECONDS.toNanos(allowedSkewSeconds)) notBefore = 0L;
-        if (!nonces.values().removeIf(nonce -> nonce.expiry < now && nonce.keepUntil - time < 0L)) return false;
+        boolean any = false;
+        for (Iterator<Expiry> all = nonces.values().iterator(); all.hasNext(); ) {
+            Expiry nonce = all.next();
+            if (nonce.expiry >= now || nonce.keepUntil - time >= 0L) continue;
+            all.remove();
+            nonce.share.nonces--;
+            any = true;
+        }
+        shares.values().removeIf(share -> share.nonces == 0);
+        if (nonces.size() < maxNonces / 2) warned = false;
+        if (!any) return false;
         try {
             Map<String, Long> expiries = new HashMap<>();
             nonces.forEach((key, nonce) -> expiries.put(key, nonce.expiry));
@@ -146,7 +208,7 @@ final class ReplayGuard {
             notBefore = Math.max(notBefore, clock.getAsLong() - allowedSkewSeconds);
             notBeforeSince = nanoTime.getAsLong();
             long longer = retention(seconds) - retention(allowedSkewSeconds);
-            if (longer > 0L) nonces.replaceAll((key, nonce) -> new Expiry(nonce.expiry + longer, nonce.keepUntil + TimeUnit.SECONDS.toNanos(longer)));
+            if (longer > 0L) nonces.replaceAll((key, nonce) -> new Expiry(nonce.expiry + longer, nonce.keepUntil + TimeUnit.SECONDS.toNanos(longer), nonce.share));
         }
         allowedSkewSeconds = seconds;
     }

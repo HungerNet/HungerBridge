@@ -12,6 +12,11 @@
   anew, so a request could pass one of them with the old and the next one with the new version. If a policy had
   `allowed-commands` before and `allowed-ips` after, `op` could go through. A request is judged by one version now, and
   by the new one if the reload comes before the end of its body.
+* **With the rate limit of tokens switched off or very high, a token could fill the memory and the disk.** Every
+  request is remembered for 5 to 10 minutes, so that nobody can send it again, and nothing limited how many. In a test,
+  one token took 80 MB of memory and 17 MB of disk space in a minute. They can take up about an eighth of the memory now
+  (at least 50,000 and at most 1,000,000 requests). After that, a token that has used up its share gets a 429 until
+  older ones are forgotten, and the others go on working. The default limits never get there.
 * Smaller ones:
   * After its jar was replaced while the server was running, HungerBridge gave no answers any more, and every request
     left a connection that was never closed. The same went for other errors of that kind. They are a 500 now.

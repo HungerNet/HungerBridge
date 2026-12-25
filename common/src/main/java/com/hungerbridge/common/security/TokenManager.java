@@ -68,6 +68,8 @@ public final class TokenManager {
         EXPIRED,
         BAD_TIMESTAMP,
         NONCE_REPLAY,
+        /** Authentic, but the token sent more requests than can be remembered. */
+        TOO_MANY,
         BAD_SIGNATURE,
         INTERNAL_ERROR
     }
@@ -185,7 +187,7 @@ public final class TokenManager {
     public VerifyResult commit(String tokenId, String salt, String timestampStr, String nonce, long allowedSkewSeconds) {
         VerifyResult result = check(tokenId, salt, nonce);
         if (result != VerifyResult.OK) return result;
-        return replays.claim(tokenId, nonce, Long.parseLong(timestampStr.trim()), allowedSkewSeconds) ? VerifyResult.OK : VerifyResult.NONCE_REPLAY;
+        return replays.claim(tokenId, nonce, Long.parseLong(timestampStr.trim()), allowedSkewSeconds);
     }
 
     /** {@link #verifySignature} of a version 1 signature, followed by {@link #commit}. */

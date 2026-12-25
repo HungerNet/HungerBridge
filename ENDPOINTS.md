@@ -136,6 +136,9 @@ as one address) comes first and covers every request, unknown endpoints included
 has `pickup` in addition. `per-token` applies after the signature check, so nobody can use up
 another token's requests; a policy can set its own (above). A throttled request has no side effect and can be retried.
 
+Without a rate limit, a token can still get a 429: the server remembers the nonces of the last 5 to 10 minutes, at least
+50,000 (1,000,000 with 2 GB of memory). When there is no room left, a token with more than its share of them has to wait.
+
 ---
 
 ## Endpoints
