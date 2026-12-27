@@ -1,5 +1,6 @@
 package com.hungerbridge.common.http.v2;
 
+import com.google.gson.JsonObject;
 import com.hungerbridge.common.Config;
 import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.events.GameEvent;
@@ -7,6 +8,7 @@ import com.hungerbridge.common.events.GameEvent.Type;
 import com.hungerbridge.common.events.GameEvents;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.http.RequestState;
+import com.hungerbridge.common.security.HiddenPlayers;
 import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
@@ -16,18 +18,22 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.BiPredicate;
 
 /**
  * {@code GET /server/events?types=player_join,player_leave} — what happens in the game, as typed
  * events. Without {@code types}: every type the token may see. Chat needs {@code events.chat};
  * what tokens do ({@code command_executed}, {@code player_action}) needs {@code events.audit}.
- * See {@link SseHandler}.
+ * An event about a hidden player needs {@code players.hidden}. See {@link SseHandler}.
  */
 public final class EventsHandler extends SseHandler<GameEvent> {
 
-    public EventsHandler(Config config, Logger logger) {
+    private final HiddenPlayers hidden;
+
+    public EventsHandler(Config config, Logger logger, HiddenPlayers hidden) {
         super(config, logger, "/server/events", Permissions.EVENTS_READ, GameEvents.get());
+        this.hidden = hidden;
     }
 
     /** The node a type needs besides {@code events.read}; {@code null} if none. */
@@ -55,7 +61,17 @@ public final class EventsHandler extends SseHandler<GameEvent> {
             }
         }
         Set<Type> selected = wanted;
-        return (event, rules) -> selected.contains(event.kind()) && permitted(event.kind(), token, rules);
+        return (event, rules) -> selected.contains(event.kind()) && permitted(event.kind(), token, rules) && !isAboutHidden(event, token, rules);
+    }
+
+    /** Whether it names a hidden player, unless the token may see them. */
+    private boolean isAboutHidden(GameEvent event, TokenManager.Token token, Config.Rules rules) {
+        for (String who : List.of("player", "killer")) {
+            if (event.fields().get(who) instanceof JsonObject player && hidden.contains(UUID.fromString(player.get("uuid").getAsString()))) {
+                return !Permissions.matches(Permissions.PLAYERS_HIDDEN, HttpUtil.mergedPermissions(token, rules));
+            }
+        }
+        return false;
     }
 
     private static boolean permitted(Type type, TokenManager.Token token, Config.Rules rules) {

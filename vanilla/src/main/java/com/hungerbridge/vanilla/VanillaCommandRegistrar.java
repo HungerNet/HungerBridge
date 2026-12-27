@@ -69,7 +69,16 @@ final class VanillaCommandRegistrar {
         create.then(createId);
         token.then(create);
 
-        for (String sub : new String[] {"rotate", "revoke", "remove"}) {
+        // token rotate <id> [overlapSeconds]
+        token.then(Commands.literal("rotate")
+                .executes(ctx -> run(name, ctx.getSource(), "token", "rotate"))
+                .then(Commands.argument("id", CommandArguments.wordArgument())
+                        .executes(ctx -> run(name, ctx.getSource(), "token", "rotate", CommandArguments.getWord(ctx, "id")))
+                        .then(Commands.argument("overlap", CommandArguments.longArgument())
+                                .executes(ctx -> run(name, ctx.getSource(), "token", "rotate", CommandArguments.getWord(ctx, "id"),
+                                        Long.toString(CommandArguments.getLong(ctx, "overlap")))))));
+
+        for (String sub : new String[] {"revoke", "remove"}) {
             token.then(Commands.literal(sub)
                     .executes(ctx -> run(name, ctx.getSource(), "token", sub))
                     .then(Commands.argument("id", CommandArguments.wordArgument())

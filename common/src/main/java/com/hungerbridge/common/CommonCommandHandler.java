@@ -2,6 +2,7 @@ package com.hungerbridge.common;
 
 import com.hungerbridge.common.message.BridgeMessage;
 import com.hungerbridge.common.security.TokenManager;
+import com.hungerbridge.common.security.TokenUsage;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -23,7 +24,7 @@ public final class CommonCommandHandler {
             "/hb reload",
             "/hb token list",
             "/hb token create <id> <policy> [expirySeconds]",
-            "/hb token rotate <id>",
+            "/hb token rotate <id> [overlapSeconds]",
             "/hb token revoke <id>",
             "/hb token remove <id>");
 
@@ -78,7 +79,8 @@ public final class CommonCommandHandler {
                 out.add(BridgeMessage.header("Tokens (" + tokens.size() + ")"));
                 if (tokens.isEmpty()) out.add(BridgeMessage.info("No tokens. Create one with /hb token create <id> <policy>"));
                 for (TokenManager.Token t : tokens.values()) {
-                    out.add(BridgeMessage.detail(t.id, "policy " + t.policyId + " · " + (t.revoked ? "revoked" : t.isExpired() ? "expired" : "active")
+                    out.add(BridgeMessage.detail(t.id, "policy " + t.policyId + " · " + (t.revoked ? "revoked" : t.isExpired() ? "expired" : t.uncollected ? "waiting for its pickup" : "active")
+                            + used(tm.usage(t.id))
                             + " · expires " + (t.expiry > 0 ? Instant.ofEpochSecond(t.expiry).toString() : "never")
                             + (t.mintedBy == null ? "" : " · created by " + t.mintedBy + (t.name == null ? "" : " as \"" + t.name + "\""))));
                 }
@@ -98,7 +100,7 @@ public final class CommonCommandHandler {
                     return;
                 }
                 if (!available(tm, title, out)) return;
-                change(tm, sub, title, args[2], out);
+                change(tm, sub, title, args[2], args.length > 3 ? args[3] : null, out);
             }
             default -> {
                 out.add(BridgeMessage.header("Tokens"));
@@ -106,6 +108,10 @@ public final class CommonCommandHandler {
                 USAGE.subList(2, USAGE.size()).forEach(u -> out.add(BridgeMessage.usage(u)));
             }
         }
+    }
+
+    private static String used(TokenUsage.Entry usage) {
+        return usage.lastUsed() == 0L ? "" : " · last used " + Instant.ofEpochSecond(usage.lastUsed()) + " · " + usage.requests() + " requests";
     }
 
     private static void create(BridgeServer bridge, TokenManager tm, String[] args, List<BridgeMessage> out) {
@@ -142,26 +148,40 @@ public final class CommonCommandHandler {
         if (issued == null) {
             out.set(0, BridgeMessage.header("Token not created"));
             out.add(BridgeMessage.error("A token with id " + id + " already exists"));
+            out.add(BridgeMessage.info("For a new secret: /hb token rotate " + id + ". To use the id for another token: /hb token remove " + id));
             return;
         }
         out.add(BridgeMessage.success(issued.tokenId + " uses policy " + policyId));
         TokenManager.Token token = tm.listTokens().get(issued.tokenId);
         if (token != null && token.expiry > 0) out.add(BridgeMessage.detail("Expires", Instant.ofEpochSecond(token.expiry).toString()));
         pickup(issued, out);
+        out.add(BridgeMessage.info("If nobody uses it by then, the token is removed"));
     }
 
-    private static void change(TokenManager tm, String action, String title, String id, List<BridgeMessage> out) {
+    private static void change(TokenManager tm, String action, String title, String id, String overlapSeconds, List<BridgeMessage> out) {
         out.add(BridgeMessage.header(title));
         int minted = tm.mintedFrom(id).size();
         switch (action) {
             case "rotate" -> {
-                TokenManager.IssueResult rotated = tm.rotateTokenWithPickup(id, PICKUP_TTL_SECONDS);
+                long overlap = 0L;
+                try {
+                    if (overlapSeconds != null) overlap = Long.parseLong(overlapSeconds);
+                    if (overlap < 0L || overlap > TokenManager.MAX_OVERLAP_SECONDS) throw new NumberFormatException();
+                } catch (NumberFormatException e) {
+                    out.add(BridgeMessage.error("overlapSeconds must be a whole number of seconds up to " + TokenManager.MAX_OVERLAP_SECONDS + ", got " + overlapSeconds));
+                    return;
+                }
+                TokenManager.IssueResult rotated = tm.rotateTokenWithPickup(id, PICKUP_TTL_SECONDS, overlap);
                 if (rotated == null) {
                     out.add(BridgeMessage.error("No active token with id " + id));
                     return;
                 }
-                out.add(BridgeMessage.success(id + " has a new secret; the old secret no longer works"));
-                minted(minted, "revoked", out);
+                if (overlap > 0L) {
+                    out.add(BridgeMessage.success(id + " has a new secret; the old secret works for another " + overlap + " seconds"));
+                } else {
+                    out.add(BridgeMessage.success(id + " has a new secret; the old secret no longer works"));
+                    minted(minted, "revoked", out);
+                }
                 pickup(rotated, out);
             }
             case "revoke" -> {

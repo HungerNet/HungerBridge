@@ -76,9 +76,9 @@ public final class WorkersTest {
     public void aFullBucketIsLikeANewOne() {
         HttpUtil.TokenBucket bucket = new HttpUtil.TokenBucket(2, 1);
         assertTrue(bucket.isFull(later(0)));
-        assertEquals(0L, bucket.tryConsume());
-        assertEquals(0L, bucket.tryConsume());
-        assertEquals(1L, bucket.tryConsume());
+        assertEquals(0L, bucket.tryConsume().waitSeconds());
+        assertEquals(0L, bucket.tryConsume().waitSeconds());
+        assertEquals(1L, bucket.tryConsume().waitSeconds());
         // Regression: they were forgotten after ten minutes, however long it takes to fill them.
         assertFalse(bucket.isFull(later(1)), "forgetting it would be a free request");
         assertTrue(bucket.isFull(later(3)));

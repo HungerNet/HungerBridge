@@ -1,5 +1,6 @@
 package com.hungerbridge.common;
 
+import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerManager;
 
 import java.util.List;
@@ -45,7 +46,7 @@ public interface CommandExecutor {
     Performance performance();
 
     /** {@code null} if unavailable. */
-    List<String> onlinePlayerNames();
+    List<PlayerId> onlinePlayers();
 
     int maxPlayers();
 

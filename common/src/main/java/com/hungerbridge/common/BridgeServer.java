@@ -24,6 +24,7 @@ import com.hungerbridge.common.http.v2.StreamHandler;
 import com.hungerbridge.common.http.v2.SystemHandlers;
 import com.hungerbridge.common.http.v2.TokenHandlers;
 import com.hungerbridge.common.http.v2.WorldHandlers;
+import com.hungerbridge.common.security.HiddenPlayers;
 import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.stream.LogDistributor;
@@ -162,6 +163,7 @@ public final class BridgeServer {
 
     /** Every endpoint with a signature; {@code /pickup/{id}} is the only one without. */
     List<ApiHandler> handlers() {
+        HiddenPlayers hidden = new HiddenPlayers(configDir, logger);
         List<ApiHandler> api = new ArrayList<>();
         api.add(new PingHandler(config, logger));
         api.add(new AuthCheckHandler(config, logger));
@@ -170,11 +172,11 @@ public final class BridgeServer {
         api.add(new ServerStopHandler(config, logger, this::stopMinecraftServer));
         api.add(new LogHandler(config, logger));
         api.add(new MetaHandler(config, logger, this::getPort));
-        api.add(new StatusHandler(config, logger, executor));
+        api.add(new StatusHandler(config, logger, executor, hidden));
         api.add(new StreamHandler(config, logger));
-        api.add(new EventsHandler(config, logger));
-        api.add(new PlayersListHandler(config, logger, executor));
-        api.addAll(PlayerHandlers.all(config, logger, executor.players()));
+        api.add(new EventsHandler(config, logger, hidden));
+        api.add(new PlayersListHandler(config, logger, executor, hidden));
+        api.addAll(PlayerHandlers.all(config, logger, executor.players(), hidden));
         api.addAll(SystemHandlers.all(config, logger));
         api.addAll(WorldHandlers.all(config, logger, executor));
         return api;

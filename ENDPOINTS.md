@@ -17,7 +17,7 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 |---|---|---|
 | 400 | `bad_request` | body is not a JSON object or has more than 64 values or 8 levels, a query of more than 4096 characters or 64 parameters, a field has the wrong type or an invalid value, a required field is missing |
 | 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported`, `query_not_signed` |
-| 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`), `ip_not_allowed_for_token` and `command_not_allowed` (the token's policy); `permission_not_held`, `expiry_too_late` and `too_many_tokens` (`/auth/tokens`); `token_not_active` (`/auth/tokens/rotate`) |
+| 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`), `ip_not_allowed_for_token` and `command_not_allowed` (the token's policy); `permission_not_held`, `expiry_too_late`, `too_many_tokens`, `rate_limit_too_high` and `request_id_used` (`/auth/tokens`); `token_not_active` (`/auth/tokens/rotate` and `/update`) |
 | 404 | `not_found` | unknown endpoint or pickup; `token_not_found` (`/auth/tokens/*`: the token did not create one with that id) |
 | 404 | `player_not_found` / `player_not_online` | `/players/*` |
 | 405 | `method_not_allowed` | `Allow` header names the method |
@@ -75,6 +75,8 @@ be sent again as it is. Golden test vectors: `common/src/test/resources/protocol
 pickup URL. `GET /pickup/<uuid>?passkey=<hex>` (unauthenticated, single use, expires after
 5 minutes) → `{"ok": true, "token_id": "...", "token_secret": "<64 hex>"}`. The passkey can be
 sent as the header `X-Pickup-Passkey` instead, which keeps it out of proxy access logs.
+If nobody uses the link of a new token before it expires, the token is removed too, and its id is free again. A
+token that was in use before `/hb token rotate` stays.
 
 ```python
 client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<hex>")
@@ -85,22 +87,31 @@ A token with the node `tokens.create` can create others through [`POST /auth/tok
 
 ### Permission nodes
 
-`server.ping`, `server.meta`, `server.status`, `server.run`, `server.stop`, `server.log`,
+`server.ping`, `server.meta`, `server.status`, `server.status.basic`, `server.run`, `server.stop`, `server.log`,
 `server.stream`, `events.read`, `events.chat`, `events.audit`, `players.list`, `players.info`,
-`players.kick`, `players.ban`, `players.whitelist`, `players.message`, `world.tps`,
+`players.info.basic`, `players.kick`, `players.ban`, `players.whitelist`, `players.whitelist.read`, `players.message`,
+`players.hidden`, `players.hide`, `world.tps`,
 `world.mspt`, `world.time`, `world.weather`, `world.chunks`, `world.entities`,
 `system.uptime`, `system.cpu`, `system.memory`, `system.gc`, `system.threads`,
 `system.network`, `tokens.create`, `tokens.list`, `tokens.rotate`,
 `tokens.revoke`. Wildcards: `server.*`, `events.*`, `players.*`, `world.*`, `system.*`, `tokens.*`, `*`.
 
 `server.*` does not include `server.run` and `server.stop`, and `players.*` does not include
-`players.kick`, `players.ban`, `players.whitelist` and `players.message`: only their own name
-or `*` grants them. The same goes for `tokens.create`, `tokens.rotate` and
+`players.kick`, `players.ban`, `players.whitelist` (and `players.whitelist.read`), `players.message`, `players.hidden` and
+`players.hide`: only their own name or `*` grants them. The same goes for `tokens.create`, `tokens.rotate` and
 `tokens.revoke`, so `tokens.*` is only `tokens.list`. `players.*` does include `players.info`, which tells where a player is, and `events.*`
 what players say. `server.stream`, also in `server.*`, is the whole console: the chat, the IP address of every player
 who joins and, on Paper, the commands that players type, private messages included. A wildcard also grants the nodes that
 later versions add to its group, so list nodes by name for a token that should never get more. `/auth/check` needs no
 node.
+
+Three nodes are a part of another one, which includes them:
+
+| Node | Without |
+|---|---|
+| `server.status.basic` | the players' names: `players` in `/server/status` is null |
+| `players.info.basic` | where the player is: `world`, `x`, `y` and `z` in `/players/info` are null |
+| `players.whitelist.read` | changing the whitelist |
 
 ### Limits of a policy
 
@@ -113,13 +124,20 @@ policies:
     allowed-ips: [203.0.113.7, 10.0.1.0/24]
     rate-limit: {burst: 30, rps: 10}
     allowed-commands: [list, say, whitelist]
+  - id: issuer
+    permissions: ["tokens.create", "tokens.list", "tokens.revoke", "players.list"]
+    allowed-ips: [203.0.113.8]
+    created-tokens:
+      max: 500
+      rate-limit: {burst: 20, rps: 5}
+      allowed-ips: [0.0.0.0/0, "::/0"]
 ```
 
 * `allowed-ips`: where its tokens may connect from. It applies in addition to `ips` in
   `security.yaml`, so an address must pass both. An empty list admits nobody. It does not apply to the pickup
   link of a new token, which has no signature yet.
 * `rate-limit`: replaces `per-token` of `security.yaml` for its tokens. Each token has its own bucket, but shares it with those it
-  creates through `/auth/tokens`. `per-ip`
+  creates through `/auth/tokens`, unless `created-tokens` says otherwise. `per-ip`
   still applies as well, so raise it too for a client that needs more than that.
 * `allowed-commands`: what its tokens may run through `/server/run`. An empty list allows nothing.
   * Only the command's name counts, in any case, with or without `/`. Its arguments are not checked:
@@ -133,6 +151,14 @@ policies:
   * `tellraw`, `dialog` and `team` (with a prefix in front of names in the chat) can show players a text that runs a
     command when they click on it, with the player's own permissions, so with an operator's if one clicks.
 
+* `created-tokens`: other limits for the tokens that its tokens create through `/auth/tokens`.
+  * `max`: how many can be in use that go back to the same token, 100 by default and at most 5000.
+  * `rate-limit`: each has a bucket for itself, and at most 4 streams of each kind (all of them together 32). This is the highest limit
+    that one can get, and what it gets if nothing lower was asked for with `rate_limit`. So no created token can
+    use up the requests of another one, or of the token that creates them. Without this setting, all share one bucket.
+  * `allowed-ips`: where they may connect from, *instead of* the policy's `allowed-ips`. With the example, only one machine can create
+    tokens, and those can be used from anywhere that `security.yaml` allows.
+
 A mistake in one of these settings, or a setting that doesn't exist, makes `policies.yaml` invalid.
 
 ### Rate limits
@@ -141,6 +167,10 @@ Token buckets from `security.yaml`, each applied once per request. `per-ip` (an 
 as one address) comes first and covers every request, unknown endpoints included; `/pickup`
 has `pickup` in addition. `per-token` applies after the signature check, so nobody can use up
 another token's requests; a policy can set its own (above). A throttled request has no side effect and can be retried.
+
+Every answer to a request that got as far as `per-token`, a 429 too, says how much of that is left: `X-RateLimit-Limit` (the burst),
+`X-RateLimit-Remaining` (requests that could be sent right now) and `X-RateLimit-Reset` (seconds until it is the whole burst again).
+Without a limit the headers are missing.
 
 Without a rate limit, a token can still get a 429: the server remembers the nonces of the last 5 to 10 minutes, at least
 50,000 (1,000,000 with 2 GB of memory). When there is no room left, a token with more than its share of them has to wait.
@@ -152,27 +182,30 @@ Without a rate limit, a token can still get a 429: the server remembers the nonc
 | Endpoint | Node | Response fields | HungerBridgePy |
 |---|---|---|---|
 | `GET /ping` | `server.ping` | `server_time` (epoch ms) | `isOk()`, `getServerTime()`, `getPing()` |
-| `GET /auth/check` | — | `token_id`, `policy_id`, `permissions` (effective), `expiry` (unix s, 0 = never), `allowed_ips` (null = no limit), `rate_limit` (`burst`, `rps`), `allowed_commands` (null = all) | `getTokenInfo()` |
-| `POST /auth/tokens` | `tokens.create` | `token_id`, `token_secret`, `permissions`, `expiry` (unix s, 0 = never) | `createToken(permissions, expires_in=None, name=None)` |
-| `GET /auth/tokens` | `tokens.list` | `tokens`: `token_id`, `name`, `created_by`, `created_at`, `expiry` (unix s), `status` (`active`/`revoked`/`expired`), `permissions` | `listTokens()` |
-| `POST /auth/tokens/rotate` | `tokens.rotate` | `token_id`, `token_secret`, `permissions`, `expiry`, `also_ended` | `rotateToken(token_id=None)` |
+| `GET /auth/check` | — | `token_id`, `policy_id`, `permissions` (effective), `expiry` (unix s, 0 = never), `allowed_ips` (null = no limit), `rate_limit` (`burst`, `rps`), `allowed_commands` (null = all), `usage`, `created_tokens` (null without `tokens.create`) | `getTokenInfo()` |
+| `POST /auth/tokens` | `tokens.create` | `token_id`, `token_secret`, `permissions`, `expiry` (unix s, 0 = never) | `createToken(permissions, expires_in=None, name=None, rate_limit=None, request_id=None)` |
+| `GET /auth/tokens` | `tokens.list` | `tokens`: `token_id`, `name`, `created_by`, `created_at`, `expiry` (unix s), `status` (`active`/`revoked`/`expired`), `permissions`, `rate_limit`, `usage` | `listTokens()` |
+| `POST /auth/tokens/update` | `tokens.create` | `token`: like in `GET /auth/tokens` | `updateToken(token_id, permissions=None, expires_in=None, name=None, rate_limit=None)` |
+| `POST /auth/tokens/rotate` | `tokens.rotate` | `token_id`, `token_secret`, `permissions`, `expiry`, `also_ended`, `previous_secret_until` | `rotateToken(token_id=None, overlap=None)` |
 | `POST /auth/tokens/revoke` | `tokens.revoke` | `changed`, `token_id`, `also_ended` | `revokeToken(token_id)` |
 | `POST /auth/tokens/remove` | `tokens.revoke` | `changed`, `token_id`, `also_ended` | `removeToken(token_id)` |
 | `GET /server/meta` | `server.meta` | `platform` (`paper`/`folia`/`fabric`/`neoforge`), `minecraft_version`, `bridge_version`, `port`, `protocol_version`, `auth_versions` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
-| `GET /server/status` | `server.status` | `tps`, `tps_1m`, `tps_5m`, `tps_15m`, `mspt`, `players_online`, `players_max`, `players` (names, capped by `players.max-list`), `heap_used_bytes`, `heap_committed_bytes`, `heap_max_bytes`, `process_used_bytes`, `uptime_ms` | `getStatus()` |
+| `GET /server/status` | `server.status.basic` | `tps`, `tps_1m`, `tps_5m`, `tps_15m`, `mspt`, `players_online`, `players_max`, `players` (names, capped by `players.max-list`), `heap_used_bytes`, `heap_committed_bytes`, `heap_max_bytes`, `process_used_bytes`, `uptime_ms` | `getStatus()` |
 | `POST /server/run` | `server.run` | `output` (feedback lines) | `runCommand(command, show_console=False)` |
 | `POST /server/log` | `server.log` | `message` (as logged, after normalization) | `log(message, level, thread, logger, normalize)` |
 | `POST /server/stop` | `server.stop` | `stopped` | `stopServer()` |
 | `GET /server/stream` | `server.stream` | SSE, see below | `streamLogs()`, `openStream()` |
 | `GET /server/events` | `events.read` | SSE, see below | `streamEvents()`, `openEventStream()` |
 | `GET /players/list` | `players.list` | `count` (online), `max` (slots), `players` (names, capped by `players.max-list`) | `getPlayers()`, `getPlayerCount()`, `getMaxPlayers()`, `getPlayerStats()` |
-| `GET /players/info?player=` | `players.info` | `name`, `uuid`, `online`, `op`, `whitelisted`, `ban`, and while online `gamemode`, `world`, `x`, `y`, `z`, `health`, `food`, `level`, `ping_ms` | `getPlayerInfo(player)` |
+| `GET /players/info?player=` | `players.info.basic` | `name`, `uuid`, `online`, `op`, `whitelisted`, `ban`, and while online `gamemode`, `world`, `x`, `y`, `z`, `health`, `food`, `level`, `ping_ms` | `getPlayerInfo(player)` |
 | `POST /players/kick` | `players.kick` | `changed`, `player` | `kickPlayer(player, reason)` |
 | `POST /players/ban` | `players.ban` | `changed`, `player`, `expires` | `banPlayer(player, reason, duration)` |
 | `POST /players/pardon` | `players.ban` | `changed`, `player` | `pardonPlayer(player)` |
-| `GET /players/whitelist` | `players.whitelist` | `enabled`, `players` (`name`, `uuid`) | `getWhitelist()` |
+| `GET /players/whitelist` | `players.whitelist.read` | `enabled`, `players` (`name`, `uuid`) | `getWhitelist()` |
 | `POST /players/whitelist` | `players.whitelist` | `changed`, `player` | `whitelistAdd(player)`, `whitelistRemove(player)`, `setWhitelist(enabled)` |
 | `POST /players/message` | `players.message` | `changed`, `player` | `messagePlayer(player, message)` |
+| `GET /players/hidden` | `players.hidden` | `players` (`name`, `uuid`) | `getHiddenPlayers()` |
+| `POST /players/hidden` | `players.hide` | `changed`, `player` | `hidePlayer(player, uuid=None)`, `showPlayer(player)` |
 | `GET /world/tps` | `world.tps` | `tps`, `tps_1m`, `tps_5m`, `tps_15m` | `getTPS(window)`, `getTPSStats()` |
 | `GET /world/mspt` | `world.mspt` | `mspt` | `getMSPT()` |
 | `GET /world/time` | `world.time` | `time` (tick of day 0–23999), `full_time`, `day`, `server_time` (epoch s) | `getWorldTime()`, `getWorldTimeInfo()` |
@@ -209,8 +242,11 @@ Creates a token that can never do more than the one that signed the request:
 * **Expiry**: `expiry_seconds`, 0 = never, but not after the creator's (403 `expiry_too_late`). The default is a day, or
   as long as the creator has left if that is less.
 * **Limits**: the rate limit, the streams per token (16) and the room for nonces are shared between a token from the
-  console and all those that began with it. At most 100 of these can be in use (403 `too_many_tokens`); expired and revoked ones don't count.
-* **End**: revoking the creator or giving it a new secret (`/hb token revoke`, `rotate`) revokes them as well, because whoever
+  console and all those that began with it. With `created-tokens.rate-limit` in the policy, each has its own instead, and
+  `"rate_limit": {"burst": 10, "rps": 2}` asks for a lower one than that (a higher one, or any without the setting, is a 403
+  `rate_limit_too_high`). At most 100, or `created-tokens.max`, can be in use (403 `too_many_tokens`); expired and revoked ones don't count.
+  `created_tokens` in `/auth/check` tells the creator how many it can create, and with which limit.
+* **End**: revoking the creator or giving it a new secret (`/hb token revoke`, `rotate`, but not with an overlap) revokes them as well, because whoever
   had a leaked secret may have created some. `/hb token remove` deletes them. Each can also be revoked on its own.
 
 If `tokens.create` is among the permissions, the new token can create others in turn, under the same rules.
@@ -220,20 +256,27 @@ show it. It has no other effect and need not be unique.
 
 The server chooses the id, and this answer is the only copy of the secret. It is as confidential as the answer to a pickup: don't
 let it cross a network without encryption (see *Remote access* in the README). The audit log has the
-creator (`token_id=`), what was asked for and the new id (`created=`), never the secret. A field other than these three is a
-400, so that a mistyped one isn't ignored. After a lost connection it isn't known whether the token was
-created; `GET /auth/tokens` tells, or just create another, the first one expires.
+creator (`token_id=`), what was asked for and the new id (`created=`), never the secret. A field other than these is a
+400, so that a mistyped one isn't ignored.
+
+**To try again safely** after a lost connection, send a `request_id` of your own (8–64 letters, digits, `_` and `-`), a new
+one per token. The same request with the same `request_id` gives the same token and secret for a day, not another token. A 403
+`request_id_used` means that something else in the request is different, or that the token was changed, rotated or ended since then.
 
 ### Manage tokens: `/auth/tokens/*`
 
 ```json
 GET /auth/tokens
 → { "ok": true, "tokens": [ { "token_id": "3f9d0c5a…", "name": "dashboard", "created_by": "issuer", "created_at": 1763733234,
-    "expiry": 1763736834, "status": "active", "permissions": ["players.list", "world.tps"] } ] }
+    "expiry": 1763736834, "status": "active", "permissions": ["players.list", "world.tps"],
+    "rate_limit": { "burst": 10, "rps": 5 }, "usage": { "last_used": 1763733999, "requests": 42, "limited": 0 } } ] }
 
-POST /auth/tokens/rotate   { "token_id": "3f9d0c5a…" }
+POST /auth/tokens/update   { "token_id": "3f9d0c5a…", "permissions": ["players.list"], "expiry_seconds": 86400 }
+→ { "ok": true, "token": { "token_id": "3f9d0c5a…", … as above } }
+
+POST /auth/tokens/rotate   { "token_id": "3f9d0c5a…", "overlap_seconds": 600 }
 → { "ok": true, "token_id": "3f9d0c5a…", "token_secret": "<64 hex>", "permissions": ["players.list", "world.tps"],
-    "expiry": 1763736834, "also_ended": 0 }
+    "expiry": 1763736834, "also_ended": 0, "previous_secret_until": 1763734434 }
 
 POST /auth/tokens/revoke   { "token_id": "3f9d0c5a…" }
 POST /auth/tokens/remove   { "token_id": "3f9d0c5a…" }
@@ -244,14 +287,23 @@ A token can manage **itself and the tokens that go back to it**: those it create
 other id is a 404 `token_not_found`, whether it exists or not, also for a token with `*`: a new secret for a token with more permissions would
 be a way to get them. Tokens from the console, other than the one that sends the request, are managed with `/hb token`.
 
+* **update** changes `permissions`, `expiry_seconds` (from now, 0 = never), `name` or `rate_limit`, whichever are there, under the same rules as
+  for a new token. The secret stays. What the token loses, those that it created lose too. A token can't change itself.
 * **rotate** gives the token a new secret. The old one stops working at once; id, permissions and expiry stay. A revoked or expired
-  token can't get one (403 `token_not_active`).
+  token can't get one (403 `token_not_active`). With `overlap_seconds` (at most a week; `/hb token rotate <id> <seconds>`) the old
+  secret goes on working for that long, until `previous_secret_until`, and the tokens that go back to it stay. That is for a planned change:
+  if the secret has leaked, leave it out.
 * **revoke** ends the token but keeps it in the lists. `changed` is false if it was revoked already.
 * **remove** also deletes it, so its clients get `invalid_credentials` instead of `token_revoked`.
-* All three also end the tokens that go back to it; `also_ended` counts those that were usable.
+* These three also end the tokens that go back to it, except for a rotate with an overlap; `also_ended` counts those that were usable.
+
+`usage` has the time of the last request (epoch seconds, 0 = never), the number of accepted ones and that of those over the token's rate
+limit. Only requests with a valid signature count. It is written to the disk once a minute, so a crash can lose the last one. A token finds its own in
+`/auth/check`.
 
 `token_id` is always required, so that nobody ends their own token by leaving it out. **A token that rotates itself** gets
-its new secret in this one answer. If that is lost, only `/hb token rotate` on the console helps. The answer to an own `revoke` or
+its new secret in this one answer. If that is lost, only `/hb token rotate` on the console helps, or, with an overlap, the old
+secret: it can rotate again as long as it works, which doesn't make it work any longer. The answer to an own `revoke` or
 `remove` still arrives, and it is the last one. The audit log has the id as `target=`.
 
 ### `POST /server/run`
@@ -309,6 +361,7 @@ POST /players/ban        { "player": "Steve", "reason": "Spam", "duration_second
 POST /players/pardon     { "player": "Steve" }
 POST /players/whitelist  { "action": "add", "player": "Steve" }      add, remove, on or off
 POST /players/message    { "player": "Steve", "message": "Hello" }
+POST /players/hidden     { "player": "Steve", "hidden": true }       false = show again
 → { "ok": true, "changed": true, "player": { "name": "Steve", "uuid": "…" } }
 ```
 
@@ -318,6 +371,11 @@ POST /players/message    { "player": "Steve", "message": "Hello" }
   that a plugin cancelled it: the player is still there.
 * `ban`: without `duration_seconds` the ban is permanent (`expires: 0`). `ban` in `/players/info` is null or has
   `reason`, `source`, `created` and `expires` (epoch seconds).
+* **Hidden players** are named only to tokens with `players.hidden` (which `*` includes). For all others they are not in `/players/list`,
+  `/server/status` and the whitelist, `/players/info` says that it doesn't know them, and `/server/events` leaves out every event about them, also a
+  death that they caused. The numbers of players still count them, as Minecraft's own server list does. The console (`/server/stream`)
+  and commands (`/server/run`) are Minecraft's own words, so they do name them, and so can the chat of others. Nobody is hidden at first. With a
+  `uuid`, or a UUID as `player`, the server need not know the player yet. It keeps the list in `storage/hidden.json`.
 * From `gamemode` on, the fields of `/players/info` are null while the player is offline. `world` is a key of `/world/chunks`.
 * Names of offline players are looked up on this server only: players who joined, and its ban list and whitelist. Mojang
   is never asked. Any other name is a 404 `player_not_found`. To ban or whitelist someone who never
@@ -437,7 +495,7 @@ data: {"seq":12,"time":1763650434123,"type":"player_join","player":{"name":"Stev
 | `player_advancement` | `player`, `advancement` (id), `title` (in English) | an advancement was completed; recipes are left out |
 | `tps_alert` | `state`: `degraded` or `recovered`, `tps_1m` (-1 = the server doesn't answer), `threshold` | `tps_1m` was below `events.tps-alert-threshold` (`config.yaml`, default 15) three times in a row, 10 s apart; or again at least 1 above it |
 | `command_executed` | `token_id`, `command` (passkeys redacted) | needs `events.audit`; a token runs a command through `/server/run` |
-| `player_action` | `token_id`, `action` (`kick`, `ban`, `pardon`, `whitelist_add`, `whitelist_remove`, `whitelist_on`, `whitelist_off`, `message`), `player` (null for `on`/`off`), `changed` | needs `events.audit`; a token used `/players/*` |
+| `player_action` | `token_id`, `action` (`kick`, `ban`, `pardon`, `whitelist_add`, `whitelist_remove`, `whitelist_on`, `whitelist_off`, `message`, `hide`, `show`), `player` (null for `on`/`off`), `changed` | needs `events.audit`; a token used `/players/*` |
 
 `player` and `killer` are `{"name", "uuid"}`. Asking for a type the token has no permission for is a 403, and for one
 that doesn't exist a 400. More types may be added: ignore those you don't know. `replayed` in `ready` counts what

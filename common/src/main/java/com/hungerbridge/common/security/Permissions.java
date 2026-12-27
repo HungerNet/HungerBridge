@@ -19,11 +19,20 @@ public final class Permissions {
     public static final String SERVER_LOG = "server.log";
     public static final String SERVER_STREAM = "server.stream";
     public static final String SERVER_STATUS = "server.status";
+    /** {@link #SERVER_STATUS} without the players' names. */
+    public static final String SERVER_STATUS_BASIC = "server.status.basic";
     public static final String PLAYERS_LIST = "players.list";
     public static final String PLAYERS_INFO = "players.info";
+    /** {@link #PLAYERS_INFO} without where the player is. */
+    public static final String PLAYERS_INFO_BASIC = "players.info.basic";
+    /** To see players who are hidden from the API, and the list of them. */
+    public static final String PLAYERS_HIDDEN = "players.hidden";
+    public static final String PLAYERS_HIDE = "players.hide";
     public static final String PLAYERS_KICK = "players.kick";
     public static final String PLAYERS_BAN = "players.ban";
     public static final String PLAYERS_WHITELIST = "players.whitelist";
+    /** {@link #PLAYERS_WHITELIST} without changing it. */
+    public static final String PLAYERS_WHITELIST_READ = "players.whitelist.read";
     public static final String PLAYERS_MESSAGE = "players.message";
     public static final String EVENTS_READ = "events.read";
     public static final String EVENTS_CHAT = "events.chat";
@@ -47,32 +56,35 @@ public final class Permissions {
 
     /** Every node an endpoint checks. */
     public static final Set<String> KNOWN = Set.of(
-            SERVER_PING, SERVER_META, SERVER_RUN, SERVER_STOP, SERVER_LOG, SERVER_STREAM, SERVER_STATUS,
-            PLAYERS_LIST, PLAYERS_INFO, PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_MESSAGE,
+            SERVER_PING, SERVER_META, SERVER_RUN, SERVER_STOP, SERVER_LOG, SERVER_STREAM, SERVER_STATUS, SERVER_STATUS_BASIC,
+            PLAYERS_LIST, PLAYERS_INFO, PLAYERS_INFO_BASIC, PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_WHITELIST_READ, PLAYERS_MESSAGE,
+            PLAYERS_HIDDEN, PLAYERS_HIDE,
             EVENTS_READ, EVENTS_CHAT, EVENTS_AUDIT,
             WORLD_TPS, WORLD_MSPT, WORLD_TIME, WORLD_WEATHER, WORLD_CHUNKS, WORLD_ENTITIES,
             SYSTEM_UPTIME, SYSTEM_CPU, SYSTEM_MEMORY, SYSTEM_GC, SYSTEM_THREADS, SYSTEM_NETWORK,
             TOKENS_CREATE, TOKENS_LIST, TOKENS_ROTATE, TOKENS_REVOKE);
 
     /**
-     * Nodes that control the server, act on players or change tokens. Only their own name or {@code *} grants
+     * Nodes that control the server, act on players, see those who are hidden, or change tokens. Only their own name or {@code *} grants
      * them, so that nobody hands out control by writing {@code server.*} next to
      * {@code world.*}, and a policy with {@code players.*} from the time when that meant the
      * player list doesn't let its tokens ban.
      */
     public static final Set<String> EXPLICIT_ONLY = Set.of(SERVER_RUN, SERVER_STOP,
-            PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_MESSAGE,
+            PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_WHITELIST_READ, PLAYERS_MESSAGE, PLAYERS_HIDDEN, PLAYERS_HIDE,
             TOKENS_CREATE, TOKENS_ROTATE, TOKENS_REVOKE);
 
     /**
      * Whether {@code granted} includes {@code node}, which can be a wildcard: only the same or a
      * wider one includes it, never a list of all its nodes, because it also grants later ones.
+     * A node includes its parts: {@code players.whitelist} includes {@code players.whitelist.read}.
      */
     public static boolean matches(String node, Collection<String> granted) {
         if (node == null || node.isBlank() || granted == null) return false;
         for (String permission : granted) {
             if (permission == null || permission.isBlank()) continue;
             if (permission.equals("*") || permission.equals(node)) return true;
+            if (KNOWN.contains(node) && KNOWN.contains(permission) && node.startsWith(permission + ".")) return true;
             if (permission.endsWith(".*") && !EXPLICIT_ONLY.contains(node)
                     && node.startsWith(permission.substring(0, permission.length() - 1))) return true;
         }

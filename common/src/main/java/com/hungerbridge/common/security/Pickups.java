@@ -8,10 +8,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /** {@code pickups.json}: secrets waiting to be collected once, each until it expires. */
 final class Pickups {
@@ -20,10 +20,13 @@ final class Pickups {
     private static final int MIN_TTL_SECONDS = 60;
 
     private final Logger logger;
+    private final LongSupplier clock;
     private final JsonFile<TokenManager.PickupRecord> file;
     private final Map<String, TokenManager.PickupRecord> pickups = new ConcurrentHashMap<>();
 
-    Pickups(Path storageDir, Logger logger) {
+    /** @param clock the time in epoch seconds */
+    Pickups(Path storageDir, Logger logger, LongSupplier clock) {
+        this.clock = clock;
         this.logger = logger;
         this.file = new JsonFile<>(storageDir.resolve("pickups.json"), new TypeToken<>() {}, logger);
         pickups.putAll(file.read());
@@ -40,7 +43,7 @@ final class Pickups {
         record.passkey = RequestSigning.bytesToHex(random);
         record.tokenId = tokenId;
         record.secret = secret;
-        record.expiresAt = Instant.now().getEpochSecond() + Math.max(MIN_TTL_SECONDS, ttlSeconds);
+        record.expiresAt = clock.getAsLong() + Math.max(MIN_TTL_SECONDS, ttlSeconds);
         pickups.put(record.pickupId, record);
         save();
 
@@ -49,6 +52,11 @@ final class Pickups {
         result.passkey = record.passkey;
         result.tokenId = tokenId;
         return result;
+    }
+
+    /** Whether the token still has a link that works. */
+    synchronized boolean isWaiting(String tokenId) {
+        return pickups.values().stream().anyMatch(p -> tokenId.equals(p.tokenId) && p.expiresAt >= clock.getAsLong());
     }
 
     /** Returns and removes the record; null if there is none, it expired, or the passkey is wrong. */
@@ -60,7 +68,7 @@ final class Pickups {
         }
         pickups.remove(pickupId);
         save();
-        return record.expiresAt < Instant.now().getEpochSecond() ? null : record;
+        return record.expiresAt < clock.getAsLong() ? null : record;
     }
 
     /** Invalidates the token's links. */
@@ -69,7 +77,7 @@ final class Pickups {
     }
 
     synchronized void sweep() {
-        long now = Instant.now().getEpochSecond();
+        long now = clock.getAsLong();
         if (!pickups.values().removeIf(p -> p.expiresAt < now)) return;
         save();
         if (logger != null) logger.info("Swept expired pickup records");

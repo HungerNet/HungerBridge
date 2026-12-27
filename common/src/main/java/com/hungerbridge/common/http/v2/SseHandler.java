@@ -7,7 +7,9 @@ import com.hungerbridge.common.Json;
 import com.hungerbridge.common.Logger;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
+import com.hungerbridge.common.http.RequestState;
 import com.hungerbridge.common.http.Workers;
+import com.hungerbridge.common.security.TokenManager;
 import com.hungerbridge.common.stream.EventLog;
 import com.hungerbridge.common.stream.StreamConnection;
 import com.hungerbridge.common.stream.StreamEvent;
@@ -68,7 +70,9 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
         EventLog.Resume resume = resume(ex.getRequestHeaders().getFirst("Last-Event-ID"), queryParameter(ex, "history"));
         EventLog.Subscription<E> sub;
         try {
-            sub = events.subscribe(resume, HttpUtil.authToken(ex).limitId());
+            Config.Rules rules = RequestState.of(ex).rules(config);
+            TokenManager.Token token = HttpUtil.authToken(ex);
+            sub = events.subscribe(resume, HttpUtil.limitId(token, rules), HttpUtil.hasOwnLimit(token, rules) ? token.limitId() : null);
         } catch (EventLog.TooManyClientsException e) {
             HttpUtil.error(ex, 503, "too_many_clients", e.getMessage(), config);
             return;

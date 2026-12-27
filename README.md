@@ -89,7 +89,7 @@ client.rotateToken()                               # a new secret for client its
 ```
 
 A new token never gets more than its creator has: only permissions from the creator's own, the same policy limits, no later expiry
-and a shared rate limit. It stops working when its creator is revoked, rotated or removed. `/hb token list` shows who created which. Through the API, a token can manage
+and a shared rate limit (or one of its own, if the policy has `created-tokens.rate-limit`). It stops working when its creator is revoked, rotated or removed. `/hb token list` shows who created which. Through the API, a token can manage
 only itself and the tokens that go back to it; the others are managed on the console. Details:
 ENDPOINTS.md → *POST /auth/tokens* and *Manage tokens*. HungerBridgePy has tutorials for
 [creating](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/internals/13-tokens-for-other-programs.md) and
@@ -114,7 +114,7 @@ HungerBridge writes its own messages as the `HungerBridge` logger, so every load
 logger. On Fabric (vanilla console layout):
 
 ```text
-[10:53:54] [Server thread/INFO]: [HungerBridge] HTTP API listening on 127.0.0.1:1913 (protocol v2, 35 endpoints)
+[10:53:54] [Server thread/INFO]: [HungerBridge] HTTP API listening on 127.0.0.1:1913 (protocol v2, 38 endpoints)
 [10:53:54] [CustomThread/CUSTOMLEVEL]: [CustomLogger] example message
 ```
 
@@ -151,18 +151,18 @@ default applies, and the log says so.
 `policies.yaml` — named permission sets (see ENDPOINTS.md → *Permission nodes*). Nodes no
 endpoint checks are reported in the log at load time. Only policies in this file exist, and
 `default-expiry` must be a number of seconds. `server.run` is full control of the server; `server.*` includes neither it nor `server.stop`,
-and `players.*` doesn't include kicking, banning, the whitelist or messages, but it does include where a player is (`players.info`).
+and `players.*` doesn't include kicking, banning, the whitelist or messages, but it does include where a player is (`players.info`; `players.info.basic` leaves that out).
 `tokens.create` lets a token create others that can do no more than itself, and `tokens.list`, `tokens.rotate` and `tokens.revoke` let it
 manage them; `tokens.*` includes only `tokens.list`.
 A policy can also limit its tokens to certain addresses (`allowed-ips`), requests per second (`rate-limit`) and
-commands (`allowed-commands`), see ENDPOINTS.md → *Limits of a policy*. A mistake in one of them, a setting that doesn't
+commands (`allowed-commands`), and give those that they create other limits (`created-tokens`), see ENDPOINTS.md → *Limits of a policy*. A mistake in one of them, a setting that doesn't
 exist, or a setting or policy that is there twice makes the file invalid: at startup no policy exists then, and
 `/hb reload` changes nothing.
 
 `/hb reload` re-reads all three files, or changes nothing if one of them is invalid; `port` and `bind-address` changes need a restart
 (the log says so). Runtime files are created only when missing, edits are never
 overwritten. Secrets live in `storage/` (`master.key`, `tokens.json`, `pickups.json`,
-`sessions.json`, `sessions.journal`, owner-only permissions where supported). They are read when the server starts, so
+`sessions.json`, `sessions.journal`, `usage.json`, `hidden.json`, owner-only permissions where supported). They are read when the server starts, so
 change tokens with `/hb token`, not in the files. **Delete `storage/` when you copy a server's folder for another server**:
 otherwise the tokens of each work on both.
 

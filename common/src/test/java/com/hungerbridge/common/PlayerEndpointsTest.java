@@ -132,7 +132,7 @@ public final class PlayerEndpointsTest {
             assertEquals(403, wild.post("/players/" + path, "{\"player\":\"Steve\"}").status, path);
         }
         assertEquals(403, wild.get("/players/whitelist").status);
-        assertTrue(bridge.logged.stream().anyMatch(l -> l.contains("'players.*' of policy 'wild' does not include players.ban, players.kick")), bridge.logged.toString());
+        assertTrue(bridge.logged.stream().anyMatch(l -> l.contains("'players.*' of policy 'wild' does not include players.ban, players.hidden")), bridge.logged.toString());
     }
 
     @Test

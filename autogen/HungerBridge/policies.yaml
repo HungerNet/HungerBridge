@@ -4,9 +4,10 @@
 # permissions. default-expiry is a number of seconds, 0 = never.
 #
 # Permission nodes checked by the API:
-#   server.ping  server.meta  server.status  server.run  server.stop  server.log  server.stream
+#   server.ping  server.meta  server.status  server.status.basic  server.run  server.stop  server.log  server.stream
 #   events.read  events.chat (what players say)  events.audit (what tokens do)
-#   players.list  players.info  players.kick  players.ban  players.whitelist  players.message
+#   players.list  players.info  players.info.basic  players.kick  players.ban  players.whitelist
+#   players.whitelist.read  players.message  players.hidden (see those who are hidden)  players.hide
 #   world.tps  world.mspt  world.time  world.weather  world.chunks  world.entities
 #   system.uptime  system.cpu  system.memory  system.gc  system.threads  system.network
 #   tokens.create (create tokens that can do no more than the one that creates them)
@@ -14,12 +15,14 @@
 # Wildcards: "world.*", "system.*", "server.*", "events.*", "players.*", "tokens.*" and "*" (everything).
 # server.run runs any console command, so it includes server.stop and op:
 # give it only to clients that may do everything. "server.*" does not include
-# server.run and server.stop, and "players.*" not kick, ban, whitelist and message;
+# server.run and server.stop, and "players.*" not kick, ban, whitelist, message, hidden and hide;
 # they must be listed by name. "players.*" does include players.info, which tells where
 # a player is, and "events.*" the chat. server.stream, also in "server.*", is the whole
 # console with the chat and the players' IP addresses. /auth/check is available to every
 # valid token.
 # tokens.create, tokens.rotate and tokens.revoke must be listed by name as well.
+# server.status.basic is server.status without names, players.info.basic is players.info without
+# the place, and players.whitelist.read can only read. The longer node is part of the shorter one.
 #
 # A policy can also limit its tokens (all optional):
 #   allowed-ips: [203.0.113.7, 10.0.1.0/24]   where they may connect from, in addition
@@ -27,6 +30,10 @@
 #   rate-limit: {burst: 30, rps: 10}          instead of "per-token" in security.yaml;
 #                                             "per-ip" still applies as well
 #   allowed-commands: [list, say, whitelist]  what server.run may run, with any arguments
+#   created-tokens:                           for the tokens that its tokens create:
+#     max: 500                                how many can be in use (default 100)
+#     rate-limit: {burst: 20, rps: 5}         each has its own; without this they share one
+#     allowed-ips: [0.0.0.0/0, "::/0"]        instead of allowed-ips above
 # execute, function, return, schedule and debug can't be allowed because they run other
 # commands. setblock, fill, clone, data, summon, give, loot, item and place can create command
 # blocks: allow them, or op, datapack or test, only for clients that may do everything.

@@ -51,7 +51,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [ok, token_id, policy_id, permissions, expiry, allowed_ips, rate_limit, allowed_commands]
+                required: [ok, token_id, policy_id, permissions, expiry, allowed_ips, rate_limit, allowed_commands, usage, created_tokens]
                 properties:
                   ok: { const: true }
                   token_id: { type: string }
@@ -62,17 +62,22 @@ paths:
                     type: [array, "null"]
                     items: { type: string }
                     description: Where the policy lets its tokens connect from; null = anywhere the server allows
-                  rate_limit:
-                    type: object
-                    description: The limit for this token; 0 = none
-                    required: [burst, rps]
-                    properties:
-                      burst: { type: integer }
-                      rps: { type: integer }
+                  rate_limit: { $ref: "#/components/schemas/RateLimit" }
                   allowed_commands:
                     type: [array, "null"]
                     items: { type: string }
                     description: What /server/run accepts; null = everything
+                  usage: { $ref: "#/components/schemas/Usage" }
+                  created_tokens:
+                    type: [object, "null"]
+                    description: What the tokens that this one creates can get; null if it can't create any
+                    required: [max, used, rate_limit]
+                    properties:
+                      max: { type: integer, description: How many can be in use }
+                      used: { type: integer, description: How many are }
+                      rate_limit:
+                        description: The highest that each can have for itself; null = they share the limit of this token
+                        oneOf: [ { $ref: "#/components/schemas/RateLimit" }, { type: "null" } ]
         default: { $ref: "#/components/responses/Error" }
 
   /auth/tokens:
@@ -92,25 +97,16 @@ paths:
                   ok: { const: true }
                   tokens:
                     type: array
-                    items:
-                      type: object
-                      required: [token_id, name, created_by, created_at, expiry, status, permissions]
-                      properties:
-                        token_id: { type: string }
-                        name: { type: [string, "null"] }
-                        created_by: { type: string, description: a token id }
-                        created_at: { type: integer, description: epoch seconds }
-                        expiry: { type: integer, description: "epoch seconds, 0 = never" }
-                        status: { enum: [active, revoked, expired] }
-                        permissions: { type: array, items: { type: string } }
+                    items: { $ref: "#/components/schemas/Token" }
         default: { $ref: "#/components/responses/Error" }
     post:
       operationId: createToken
       summary: Create a token that can do no more than the one of this request
       description: >
-        The new token has the policy of the one that creates it, shares its rate limit, and is revoked
-        when that one is revoked or gets a new secret. A 403 has the reason permission_not_held,
-        expiry_too_late or too_many_tokens. Unknown fields are a 400.
+        The new token has the policy of the one that creates it, shares its rate limit unless the policy
+        has created-tokens.rate-limit, and is revoked when that one is revoked or gets a new secret without an
+        overlap. A 403 has the reason permission_not_held, expiry_too_late, too_many_tokens, rate_limit_too_high
+        or request_id_used. Unknown fields are a 400.
       x-permission: tokens.create
       requestBody:
         required: true
@@ -135,6 +131,11 @@ paths:
                   type: string
                   pattern: "^[A-Za-z0-9_.-]([A-Za-z0-9_. -]{0,62}[A-Za-z0-9_.-])?$"
                   description: What the token is for, shown in lists
+                rate_limit: { $ref: "#/components/schemas/RateLimit" }
+                request_id:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{8,64}$"
+                  description: Sent again within a day, the same request with it gives the same token
       responses:
         "200":
           description: OK; this is the only time that the secret is shown
@@ -151,12 +152,60 @@ paths:
                   expiry: { type: integer, description: "epoch seconds, 0 = never" }
         default: { $ref: "#/components/responses/Error" }
 
+  /auth/tokens/update:
+    post:
+      operationId: updateToken
+      summary: Change a token that goes back to this one
+      description: Only the fields that are there change, under the rules of createToken. The token can't be the one of the request.
+      x-permission: tokens.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token_id]
+              additionalProperties: false
+              minProperties: 2
+              properties:
+                token_id: { type: string }
+                permissions: { type: array, minItems: 1, items: { type: string } }
+                expiry_seconds: { type: integer, minimum: 0, maximum: 3162240000, description: "from now, 0 = never" }
+                name: { type: string, pattern: "^[A-Za-z0-9_.-]([A-Za-z0-9_. -]{0,62}[A-Za-z0-9_.-])?$" }
+                rate_limit: { $ref: "#/components/schemas/RateLimit" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token]
+                properties:
+                  ok: { const: true }
+                  token: { $ref: "#/components/schemas/Token" }
+        default: { $ref: "#/components/responses/Error" }
+
   /auth/tokens/rotate:
     post:
       operationId: rotateToken
       summary: Give this token or one that goes back to it a new secret
       x-permission: tokens.rotate
-      requestBody: { $ref: "#/components/requestBodies/TokenId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token_id]
+              additionalProperties: false
+              properties:
+                token_id: { type: string }
+                overlap_seconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 604800
+                  description: How long the secret before goes on working. If at all, the tokens that go back to this one stay
       responses:
         "200":
           description: OK; this is the only time that the new secret is shown
@@ -164,7 +213,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [ok, token_id, token_secret, permissions, expiry, also_ended]
+                required: [ok, token_id, token_secret, permissions, expiry, also_ended, previous_secret_until]
                 properties:
                   ok: { const: true }
                   token_id: { type: string }
@@ -172,6 +221,7 @@ paths:
                   permissions: { type: array, items: { type: string } }
                   expiry: { type: integer, description: "epoch seconds, 0 = never; as before" }
                   also_ended: { $ref: "#/components/schemas/AlsoEnded" }
+                  previous_secret_until: { type: integer, description: "epoch seconds, 0 = the secret before no longer works" }
         default: { $ref: "#/components/responses/Error" }
 
   /auth/tokens/revoke:
@@ -229,7 +279,7 @@ paths:
     get:
       operationId: getStatus
       summary: Performance, players, memory and uptime in one request
-      x-permission: server.status
+      x-permission: server.status.basic
       responses:
         "200":
           description: OK
@@ -248,7 +298,7 @@ paths:
                   mspt: { type: number, minimum: -1, description: "milliseconds per tick, -1 = unavailable" }
                   players_online: { type: integer, minimum: -1, description: "-1 = unavailable" }
                   players_max: { type: integer }
-                  players: { type: array, items: { type: string }, description: "names, at most players.max-list" }
+                  players: { type: [array, "null"], items: { type: string }, description: "names, at most players.max-list; null without server.status" }
                   heap_used_bytes: { type: integer }
                   heap_committed_bytes: { type: integer }
                   heap_max_bytes: { type: integer }
@@ -516,7 +566,7 @@ paths:
     get:
       operationId: getPlayer
       summary: One player, online or known to this server
-      x-permission: players.info
+      x-permission: players.info.basic
       parameters:
         - name: player
           in: query
@@ -525,7 +575,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: "OK; the fields from gamemode on are null while the player is offline"
+          description: "OK; the fields from gamemode on are null while the player is offline, and world, x, y and z without players.info"
           content:
             application/json:
               schema:
@@ -634,7 +684,7 @@ paths:
     get:
       operationId: getWhitelist
       summary: The whitelist
-      x-permission: players.whitelist
+      x-permission: players.whitelist.read
       responses:
         "200":
           description: OK
@@ -692,6 +742,42 @@ paths:
               properties:
                 player: { type: string, description: name or UUID }
                 message: { $ref: "#/components/schemas/Text" }
+      responses:
+        "200": { $ref: "#/components/responses/PlayerChanged" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /players/hidden:
+    get:
+      operationId: getHiddenPlayers
+      summary: The players who are named only to tokens with players.hidden
+      x-permission: players.hidden
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, players]
+                properties:
+                  ok: { const: true }
+                  players: { type: array, items: { $ref: "#/components/schemas/Player" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: hidePlayer
+      summary: Hide a player, or show them again
+      x-permission: players.hide
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [player, hidden]
+              properties:
+                player: { type: string, description: name or UUID }
+                uuid: { $ref: "#/components/schemas/NewPlayerUuid" }
+                hidden: { type: boolean }
       responses:
         "200": { $ref: "#/components/responses/PlayerChanged" }
         default: { $ref: "#/components/responses/Error" }
@@ -1023,6 +1109,33 @@ components:
             additionalProperties: { type: integer, minimum: -1, description: other worlds by name }
 
   schemas:
+    RateLimit:
+      type: object
+      description: "burst requests at once, rps per second after that; 0 = not limited"
+      required: [burst, rps]
+      properties:
+        burst: { type: integer, minimum: 0 }
+        rps: { type: integer, minimum: 0 }
+    Usage:
+      type: object
+      required: [last_used, requests, limited]
+      properties:
+        last_used: { type: integer, description: "epoch seconds, 0 = never" }
+        requests: { type: integer, description: Accepted ones }
+        limited: { type: integer, description: Those over the rate limit of the token }
+    Token:
+      type: object
+      required: [token_id, name, created_by, created_at, expiry, status, permissions, rate_limit, usage]
+      properties:
+        token_id: { type: string }
+        name: { type: [string, "null"] }
+        created_by: { type: string, description: a token id }
+        created_at: { type: integer, description: epoch seconds }
+        expiry: { type: integer, description: "epoch seconds, 0 = never" }
+        status: { enum: [active, revoked, expired] }
+        permissions: { type: array, items: { type: string } }
+        rate_limit: { $ref: "#/components/schemas/RateLimit" }
+        usage: { $ref: "#/components/schemas/Usage" }
     AlsoEnded: { type: integer, minimum: 0, description: How many usable tokens that go back to this one ended with it }
     TokenEnded:
       type: object

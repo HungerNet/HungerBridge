@@ -114,6 +114,6 @@ public final class LogFormatTest {
                 CommonCommandHandler.handle(server, new String[] {"token", "create", "bot", "admin"}).get(1));
         List<BridgeMessage> listed = CommonCommandHandler.handle(server, new String[] {"token", "list"});
         assertEquals(BridgeMessage.header("Tokens (1)"), listed.get(0));
-        assertTrue(listed.get(1).value().startsWith("policy admin · active · expires 20"), listed.toString());
+        assertTrue(listed.get(1).value().startsWith("policy admin · waiting for its pickup · expires 20"), listed.toString());
     }
 }

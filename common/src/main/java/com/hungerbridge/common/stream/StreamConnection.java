@@ -32,6 +32,7 @@ public final class StreamConnection implements AutoCloseable {
 
     private final EventLog<?> distributor;
     private final String owner;
+    private final String group;
     private final BlockingQueue<Object> queue = new ArrayBlockingQueue<>(QUEUE_SIZE + 1);
     private final AtomicLong queuedChars = new AtomicLong();
     private final AtomicBoolean active = new AtomicBoolean(true);
@@ -47,13 +48,18 @@ public final class StreamConnection implements AutoCloseable {
     private boolean writing;
     private long writeStarted;
 
-    StreamConnection(EventLog<?> distributor, String owner) {
+    StreamConnection(EventLog<?> distributor, String owner, String group) {
         this.distributor = distributor;
         this.owner = owner;
+        this.group = group;
     }
 
     String owner() {
         return owner;
+    }
+
+    String group() {
+        return group;
     }
 
     void offer(Object item) {

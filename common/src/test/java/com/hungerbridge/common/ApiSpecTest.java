@@ -123,6 +123,9 @@ public final class ApiSpecTest {
         Set<String> used = new TreeSet<>(endpoints().values().stream().filter(n -> n != null).toList());
         used.add(Permissions.EVENTS_CHAT);
         used.add(Permissions.EVENTS_AUDIT);
+        // They add something to what their .basic shows.
+        used.add(Permissions.SERVER_STATUS);
+        used.add(Permissions.PLAYERS_INFO);
         assertEquals(new TreeSet<>(Permissions.KNOWN), used);
     }
 }

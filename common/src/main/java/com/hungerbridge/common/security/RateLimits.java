@@ -9,7 +9,22 @@ import java.util.function.Consumer;
 public record RateLimits(Bucket perIp, Bucket perToken, Bucket pickup) {
 
     /** {@code burst} requests at once, {@code rps} per second after that. Not limited if either is 0. */
-    public record Bucket(int burst, int rps) {}
+    public record Bucket(int burst, int rps) {
+
+        public boolean isUnlimited() {
+            return burst <= 0 || rps <= 0;
+        }
+
+        /** The lower of both, number by number; this one if {@code other} is {@code null}. */
+        public Bucket atMost(Bucket other) {
+            if (other == null || other.isUnlimited()) return this;
+            return isUnlimited() ? other : new Bucket(Math.min(burst, other.burst), Math.min(rps, other.rps));
+        }
+
+        public boolean isWithin(Bucket other) {
+            return other.isUnlimited() || !isUnlimited() && burst <= other.burst && rps <= other.rps;
+        }
+    }
 
     public static final RateLimits DEFAULT = new RateLimits(new Bucket(20, 10), new Bucket(10, 5), new Bucket(5, 2));
 

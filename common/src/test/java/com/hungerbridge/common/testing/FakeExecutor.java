@@ -2,10 +2,11 @@ package com.hungerbridge.common.testing;
 
 import com.hungerbridge.common.CommandExecutor;
 import com.hungerbridge.common.ServerTimeoutException;
+import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerManager;
+import com.hungerbridge.common.players.PlayerQuery;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,7 +77,11 @@ public class FakeExecutor implements CommandExecutor {
     }
 
     @Override public Performance performance() { return performance; }
-    @Override public List<String> onlinePlayerNames() { return players == null ? null : Collections.unmodifiableList(players); }
+    @Override
+    public List<PlayerId> onlinePlayers() {
+        return players == null ? null : players.stream().map(name -> new PlayerId(name, PlayerQuery.offlineUuid(name))).toList();
+    }
+
     @Override public int maxPlayers() { return 20; }
 
     @Override public Map<String, Integer> chunkCounts() { return chunks; }

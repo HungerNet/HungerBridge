@@ -69,7 +69,12 @@ public final class PickupHandler implements HttpHandler {
                 return;
             }
             RequestState.of(ex).setPickedUp(pr.tokenId);
-            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "token_id", pr.tokenId, "token_secret", pr.secret));
+            try {
+                HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "token_id", pr.tokenId, "token_secret", pr.secret));
+            } catch (IOException e) {
+                if (pr.first) tm.removeToken(pr.tokenId); // nobody got its secret
+                throw e;
+            }
         } catch (RuntimeException e) {
             if (!HttpUtil.hasResponded(ex)) HttpUtil.error(ex, 500, "internal_error", "Internal server error", config);
         }

@@ -1,16 +1,20 @@
 run: true
-version: "5-beta.1"
+version: "5-beta.2"
 description: |
-  Tokens through the API: a program can create tokens for others, without the server console.
+  Made for giving many people their own token, and a bug fix.
+
+  Fixed:
+  - A token created with `/hb token create` is removed when its pickup link expires unused. Before, it stayed and its id couldn't be used again
 
   New:
-  - `POST /auth/tokens` creates a token that can never do more than the one that creates it: no other permissions, the same policy limits, no later expiry and a shared rate limit
-  - `GET /auth/tokens` and `POST /auth/tokens/rotate`, `/revoke` and `/remove` manage these tokens. A token can manage only itself and those that go back to it
-  - New permissions: `tokens.create`, `tokens.list`, `tokens.rotate` and `tokens.revoke`
-  - `/hb token list` shows which token created another. `rotate`, `revoke` and `remove` also end the tokens that this one created
+  - `created-tokens` in a policy: up to 5000 created tokens, a rate limit for each, and other allowed addresses than for their creator
+  - Rotate a secret with an overlap (`/hb token rotate <id> <seconds>`), without ending the tokens created with it
+  - Change created tokens, create them without duplicates after a lost connection, and see how much they are used
+  - Hide players from the API
+  - Smaller permissions: `server.status.basic`, `players.info.basic` and `players.whitelist.read`
 
   Before updating:
-  - A policy with `"*"` includes the new permissions
-  - Don't go back to an older version while tokens created through the API are in use: it doesn't know their restrictions
-  - Python: HungerBridgePy 2-alpha.1 has methods for all of this
+  - Unused tokens from older versions stay: remove them with `/hb token remove`
+  - Don't go back to an older version while a policy has `created-tokens`
+  - Python: HungerBridgePy 2.0.0 has methods for all of this
   - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md

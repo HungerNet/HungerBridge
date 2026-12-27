@@ -1,5 +1,34 @@
 # Changelog
 
+## 5-beta.2: a public API for many people
+
+### Fixed
+* **A token stayed when nobody used its pickup link in time.** `/hb token create` makes the token at once, but only its link expired
+  after 5 minutes. The token was active, nobody had its secret, and its id was taken until `/hb token remove`. It goes together with its link now, also if
+  the server restarts in between or the connection breaks during the pickup. A token that was in use before `/hb token rotate` stays.
+* `/hb token create` with a taken id says how to rotate or remove the token that has it.
+
+### Added
+* **`created-tokens` in a policy**, for the tokens that its tokens create through the API: how many there can be (`max`, up to 5000 instead of 100),
+  a rate limit that each has for itself (`rate-limit`), and other addresses than for their creator (`allowed-ips`). With `rate_limit`, a
+  new token can get a lower limit than the policy's.
+* **A new secret with an overlap**: `overlap_seconds` in `/auth/tokens/rotate`, or `/hb token rotate <id> <seconds>`. The old secret works that much longer,
+  and the tokens that the token created stay.
+* **`POST /auth/tokens/update`** changes the permissions, expiry, name or rate limit of a created token. Its secret stays.
+* **`request_id`** in `POST /auth/tokens`: sent again after a lost connection, the request gives the same token, not another one.
+* **Hidden players**: `POST /players/hidden` hides a player from every token without the new permission `players.hidden`. See ENDPOINTS.md
+  for what that covers, and what it can't.
+* **Smaller permissions**: `server.status.basic` (without the players' names), `players.info.basic` (without the place) and `players.whitelist.read`.
+  The nodes they are a part of include them.
+* **Usage**: when a token was last used, how many requests it sent and how many were over its limit, in `/auth/check`, `GET /auth/tokens` and `/hb token list`.
+* `X-RateLimit-Limit`, `-Remaining` and `-Reset` tell a client how much of its limit is left.
+
+### Before updating
+* Unused tokens from older versions stay, because nobody knows whether they were picked up: remove them with `/hb token remove`.
+* Don't go back to an older version while a policy has `created-tokens`: it is an unknown setting there, so no policy would count.
+* A policy with `"*"` includes the new permissions, so its tokens see hidden players.
+* A 403 for a token without `server.status`, `players.info` or `players.whitelist` names the smaller node now.
+
 ## 5-beta.1: tokens through the API
 
 ### Added

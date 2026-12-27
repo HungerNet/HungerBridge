@@ -186,7 +186,7 @@ public final class PolicyLimitsTest {
     public void expiredTokensAreListedAsSuch() throws Exception {
         try (TestBridge bridge = new TestBridge(FREE)) {
             bridge.tokens.issueForPolicy("bot", "free", 60L, 300);
-            assertTrue(hb(bridge, "token", "list").get(1).value().contains("· active ·"));
+            assertTrue(hb(bridge, "token", "list").get(1).value().contains("· waiting for its pickup ·"));
             bridge.tokens.listTokens().get("bot").expiry = 1L;
             assertTrue(hb(bridge, "token", "list").get(1).value().contains("· expired ·"), hb(bridge, "token", "list").toString());
         }

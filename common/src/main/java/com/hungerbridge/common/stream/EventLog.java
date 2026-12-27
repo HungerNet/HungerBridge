@@ -34,6 +34,10 @@ public abstract class EventLog<E extends StreamEvent> {
     public static final int MAX_CLIENTS = 64;
     /** Streams per token, so that one client can't take all of {@link #MAX_CLIENTS}. */
     public static final int MAX_CLIENTS_PER_OWNER = 16;
+    /** Streams of a token that has a limit of its own: there can be many of them. */
+    public static final int MAX_CLIENTS_PER_CREATED = 4;
+    /** Streams of all tokens with a limit of their own that go back to the same one. */
+    public static final int MAX_CLIENTS_PER_GROUP = 32;
     /** Characters of all buffered events together: the buffer lives in the Minecraft server's heap. */
     public static final long MAX_RING_CHARS = 8L * 1024 * 1024;
     static final long KEEPALIVE_SECONDS = 15;
@@ -108,10 +112,19 @@ public abstract class EventLog<E extends StreamEvent> {
 
     /** @param owner the token that streams; {@code null} is not limited per owner */
     public Subscription<E> subscribe(Resume resume, String owner) throws TooManyClientsException {
+        return subscribe(resume, owner, null);
+    }
+
+    /** @param group the token that {@code owner} goes back to, if it has a limit of its own; otherwise {@code null} */
+    public Subscription<E> subscribe(Resume resume, String owner, String group) throws TooManyClientsException {
+        int perOwner = group == null ? MAX_CLIENTS_PER_OWNER : MAX_CLIENTS_PER_CREATED;
         synchronized (lock) {
             if (clients.size() + closing.size() >= MAX_CLIENTS) throw new TooManyClientsException(Integer.toString(MAX_CLIENTS));
-            if (owner != null && java.util.stream.Stream.concat(clients.stream(), closing.stream()).filter(c -> owner.equals(c.owner())).count() >= MAX_CLIENTS_PER_OWNER) {
-                throw new TooManyClientsException(MAX_CLIENTS_PER_OWNER + " per token");
+            if (owner != null && java.util.stream.Stream.concat(clients.stream(), closing.stream()).filter(c -> owner.equals(c.owner())).count() >= perOwner) {
+                throw new TooManyClientsException(perOwner + " per token");
+            }
+            if (group != null && java.util.stream.Stream.concat(clients.stream(), closing.stream()).filter(c -> group.equals(c.group())).count() >= MAX_CLIENTS_PER_GROUP) {
+                throw new TooManyClientsException(MAX_CLIENTS_PER_GROUP + " for tokens like this one");
             }
             List<E> replay = new ArrayList<>();
             boolean gap = false;
@@ -129,7 +142,7 @@ public abstract class EventLog<E extends StreamEvent> {
                 long firstAvailable = ring.isEmpty() ? seq + 1 : ring.peekFirst().seq();
                 gap = after < seq && firstAvailable > after + 1;
             }
-            StreamConnection connection = new StreamConnection(this, owner);
+            StreamConnection connection = new StreamConnection(this, owner, group);
             clients.add(connection);
             ensureKeepalive();
             return new Subscription<>(connection, replay, gap, seq);

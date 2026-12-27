@@ -9,6 +9,7 @@ import com.hungerbridge.common.TokensConfig;
 import com.hungerbridge.common.http.ApiHandler;
 import com.hungerbridge.common.http.HttpUtil;
 import com.hungerbridge.common.http.RequestState;
+import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.RateLimits;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
@@ -17,7 +18,7 @@ import java.io.IOException;
 
 /**
  * GET /auth/check — identity and <i>effective</i> permissions of the calling token
- * (token + policy permissions), and the limits of its policy. Available to every valid token;
+ * (token + policy permissions), its limits and how much it was used. Available to every valid token;
  * failures are regular 401 responses with a {@code reason}.
  */
 public final class AuthCheckHandler extends ApiHandler {
@@ -35,10 +36,17 @@ public final class AuthCheckHandler extends ApiHandler {
         JsonObject resp = Json.obj("ok", true, "token_id", t.id, "policy_id", t.policyId, "permissions", perms);
         resp.addProperty("expiry", t.expiry);
         TokensConfig.TokenPolicy policy = HttpUtil.policy(t, rules);
-        RateLimits.Bucket limit = HttpUtil.tokenRateLimit(policy, rules);
-        resp.add("allowed_ips", Json.GSON.toJsonTree(policy == null ? null : policy.allowedIps));
-        resp.add("rate_limit", Json.obj("burst", limit.burst(), "rps", limit.rps()));
+        resp.add("allowed_ips", Json.GSON.toJsonTree(policy == null ? null : policy.addresses(t)));
+        resp.add("rate_limit", TokenHandlers.limit(HttpUtil.rateLimit(t, rules)));
         resp.add("allowed_commands", Json.GSON.toJsonTree(policy == null || policy.allowedCommands == null ? null : policy.allowedCommands.names()));
+        resp.add("usage", TokenHandlers.usage(config.getTokenManager(), t));
+        JsonObject created = null;
+        if (HttpUtil.checkAcl(ex, config, Permissions.TOKENS_CREATE)) {
+            RateLimits.Bucket limit = policy == null ? null : HttpUtil.hasOwnLimit(t, rules) ? HttpUtil.rateLimit(t, rules) : policy.createdRateLimit;
+            created = Json.obj("max", policy == null ? TokenManager.MAX_MINTED : policy.maxCreated,
+                    "used", config.getTokenManager().mintedFrom(t.limitId()).size(), "rate_limit", limit == null ? null : TokenHandlers.limit(limit));
+        }
+        resp.add("created_tokens", created);
         HttpUtil.writeJson(ex, 200, resp);
     }
 }

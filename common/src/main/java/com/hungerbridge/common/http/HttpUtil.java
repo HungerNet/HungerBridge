@@ -111,17 +111,31 @@ public final class HttpUtil {
             return tokens >= burst;
         }
 
-        /** Returns 0 if a token was consumed, otherwise the seconds until one is available. */
-        synchronized long tryConsume() {
+        synchronized Taken tryConsume() {
             refill(System.nanoTime());
             if (tokens >= 1.0) {
                 tokens -= 1.0;
-                return 0L;
+                return new Taken(0L, burst, (int) tokens, seconds(burst - tokens));
             }
-            if (refillPerNano <= 0.0) return 60L;
-            double nanos = (1.0 - tokens) / refillPerNano;
-            return Math.max(1L, (long) Math.ceil(nanos / 1_000_000_000.0));
+            return new Taken(refillPerNano <= 0.0 ? 60L : Math.max(1L, seconds(1.0 - tokens)), burst, 0, seconds(burst - tokens));
         }
+
+        /** Until there are so many tokens more. */
+        private long seconds(double missing) {
+            return refillPerNano <= 0.0 ? 60L : (long) Math.ceil(missing / refillPerNano / 1_000_000_000.0);
+        }
+    }
+
+    /**
+     * What came of a request at a limit.
+     *
+     * @param waitSeconds seconds until there is room for one; 0 = this one was let through
+     * @param burst     how many the limit allows at once, 0 = there is no limit
+     * @param remaining how many more it allows right now
+     * @param reset     seconds until it allows {@code burst} again
+     */
+    record Taken(long waitSeconds, int burst, int remaining, long reset) {
+        static final Taken UNLIMITED = new Taken(0L, 0, 0, 0L);
     }
 
     private static final ConcurrentHashMap<String, TokenBucket> BUCKETS = new ConcurrentHashMap<>();
@@ -129,12 +143,12 @@ public final class HttpUtil {
     private static final AtomicLong LAST_SWEEP = new AtomicLong(System.nanoTime());
 
     /**
-     * Seconds the caller must wait, or 0 if allowed. Consumes one token if allowed. {@code id}
+     * Consumes one token if there is one. {@code id}
      * must be short and hard to vary (an address, an <i>authenticated</i> token): every id
      * takes memory until its bucket has filled up again.
      */
-    private static long consume(String kind, String id, RateLimits.Bucket cfg) {
-        if (cfg == null || cfg.burst() <= 0 || cfg.rps() <= 0 || id == null) return 0L;
+    private static Taken consume(String kind, String id, RateLimits.Bucket cfg) {
+        if (cfg == null || cfg.burst() <= 0 || cfg.rps() <= 0 || id == null) return Taken.UNLIMITED;
         long now = System.nanoTime();
         long last = LAST_SWEEP.get();
         if (now - last > BUCKET_SWEEP_NANOS && LAST_SWEEP.compareAndSet(last, now)) {
@@ -212,9 +226,9 @@ public final class HttpUtil {
         return RequestState.of(ex).rules(config).security().rateLimits();
     }
 
-    private static boolean allow(HttpExchange ex, long wait) throws IOException {
-        if (wait == 0L) return true;
-        writeRateLimited(ex, wait);
+    private static boolean allow(HttpExchange ex, Taken taken) throws IOException {
+        if (taken.waitSeconds() == 0L) return true;
+        writeRateLimited(ex, taken.waitSeconds());
         return false;
     }
 
@@ -318,23 +332,29 @@ public final class HttpUtil {
         }
         String signed = ex.getRequestMethod().toUpperCase(java.util.Locale.ROOT) + "\n" + path + "\n" + query + timestamp + "\n" + nonce + "\n"
                 + (body == null ? "" : RequestSigning.canonicalizeJson(body));
-        // The secret that is about to be checked: the token can get another one at any moment.
         TokenManager.Token token = tm.listTokens().get(tokenId);
-        String salt = token == null ? null : token.salt;
-        TokenManager.VerifyResult vr = tm.verifySignature(tokenId, timestamp, nonce, signature, signed, 0L);
+        TokenManager.Signature signedBy = tm.verify(tokenId, timestamp, nonce, signature, signed, 0L);
+        String salt = signedBy.salt();
+        TokenManager.VerifyResult vr = signedBy.result();
         if (vr == TokenManager.VerifyResult.OK) vr = tm.check(tokenId, salt, nonce);
         if (vr == TokenManager.VerifyResult.OK) {
             TokensConfig.TokenPolicy policy = policy(token, rules);
-            if (policy != null && !policy.allowsAddress(remoteIp(ex))) {
+            if (policy != null && !policy.allowsAddress(token, remoteIp(ex))) {
                 return refuse(ex, tokenId, AuthResult.fail(403, "forbidden", "ip_not_allowed_for_token"));
             }
-            long wait = consume("token", token.limitId(), tokenRateLimit(policy, rules));
-            if (wait > 0L) {
+            Taken taken = consume("token", limitId(token, rules), rateLimit(token, rules));
+            if (taken.burst() > 0) {
+                ex.getResponseHeaders().set("X-RateLimit-Limit", Integer.toString(taken.burst()));
+                ex.getResponseHeaders().set("X-RateLimit-Remaining", Integer.toString(taken.remaining()));
+                ex.getResponseHeaders().set("X-RateLimit-Reset", Long.toString(taken.reset()));
+            }
+            if (taken.waitSeconds() > 0L) {
+                tm.used(tokenId, false);
                 AuthResult r = AuthResult.fail(429, "rate_limited", null);
-                r.retryAfterSeconds = wait;
+                r.retryAfterSeconds = taken.waitSeconds();
                 return refuse(ex, tokenId, r);
             }
-            vr = tm.commit(tokenId, salt, timestamp, nonce, 0L);
+            vr = tm.commit(tokenId, salt, timestamp, nonce, 0L, limitId(token, rules));
         }
         switch (vr) {
             case OK:
@@ -358,6 +378,7 @@ public final class HttpUtil {
                 return AuthResult.fail(401, "unauthorized", "invalid_credentials");
         }
 
+        tm.used(tokenId, true);
         state.tokenId = tokenId;
         state.token = token;
         state.salt = salt;
@@ -402,9 +423,21 @@ public final class HttpUtil {
         return token == null ? null : rules.policies().getPolicy(token.policyId);
     }
 
-    /** The limit per token under {@code policy}, which may be null. */
-    public static RateLimits.Bucket tokenRateLimit(TokensConfig.TokenPolicy policy, Config.Rules rules) {
+    /** Whether {@code token} was created by another one and has a limit for itself, see {@code created-tokens} in policies.yaml. */
+    public static boolean hasOwnLimit(TokenManager.Token token, Config.Rules rules) {
+        return token.mintedBy != null && policy(token, rules) instanceof TokensConfig.TokenPolicy policy && policy.createdRateLimit != null;
+    }
+
+    /** The limit that counts for {@code token}. */
+    public static RateLimits.Bucket rateLimit(TokenManager.Token token, Config.Rules rules) {
+        TokensConfig.TokenPolicy policy = policy(token, rules);
+        if (hasOwnLimit(token, rules)) return policy.createdRateLimit.atMost(token.rateLimit());
         return policy != null && policy.rateLimit != null ? policy.rateLimit : rules.security().rateLimits().perToken();
+    }
+
+    /** Whose requests count together with those of {@code token}: only its own, or those of the token it goes back to too. */
+    public static String limitId(TokenManager.Token token, Config.Rules rules) {
+        return hasOwnLimit(token, rules) ? token.id : token.limitId();
     }
 
     /**
@@ -462,7 +495,7 @@ public final class HttpUtil {
         return rules -> {
             TokensConfig.TokenPolicy policy = policy(token, rules);
             return config.getTokenManager().isUsable(token.id, salt)
-                    && (policy == null || policy.allowsAddress(ip))
+                    && (policy == null || policy.allowsAddress(token, ip))
                     && Permissions.matches(permission, mergedPermissions(token, rules))
                     && rules.allowsAddress(ip);
         };

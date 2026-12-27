@@ -3,6 +3,7 @@ package com.hungerbridge.vanilla;
 import com.hungerbridge.common.CommandExecutor;
 import com.hungerbridge.common.ServerTask;
 import com.hungerbridge.common.ServerTimeoutException;
+import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerManager;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.MinecraftServer;
@@ -121,13 +122,13 @@ public final class VanillaCommandExecutor implements CommandExecutor {
     // --- players ------------------------------------------------------------------------------
 
     @Override
-    public List<String> onlinePlayerNames() {
+    public List<PlayerId> onlinePlayers() {
         return onServerThread(() -> {
-            List<String> names = new ArrayList<>();
+            List<PlayerId> online = new ArrayList<>();
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                names.add(player.getName().getString());
+                online.add(VanillaBridge.id(player));
             }
-            return names;
+            return online;
         }, null);
     }
 

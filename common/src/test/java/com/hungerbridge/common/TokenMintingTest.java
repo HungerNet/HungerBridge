@@ -358,7 +358,7 @@ public final class TokenMintingTest {
             bridge.client("manager");
             String salt = bridge.tokens.listTokens().get("manager-0").salt;
             bridge.tokens.rotateToken("manager-0"); // after the request was authenticated
-            assertThrows(TokenManager.TokenException.class, () -> bridge.tokens.rotateAs("manager-0", salt, "manager-0"));
+            assertThrows(TokenManager.TokenException.class, () -> bridge.tokens.rotateAs("manager-0", salt, "manager-0", 0L));
             assertThrows(TokenManager.TokenException.class, () -> bridge.tokens.revokeAs("manager-0", salt, "manager-0"));
             assertThrows(TokenManager.TokenException.class, () -> bridge.tokens.removeAs("manager-0", salt, "manager-0"));
             assertFalse(bridge.tokens.listTokens().get("manager-0").revoked);

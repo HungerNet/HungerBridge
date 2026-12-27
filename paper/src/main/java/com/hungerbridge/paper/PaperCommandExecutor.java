@@ -3,6 +3,7 @@ package com.hungerbridge.paper;
 import com.hungerbridge.common.CommandExecutor;
 import com.hungerbridge.common.ServerTask;
 import com.hungerbridge.common.ServerTimeoutException;
+import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerManager;
 import com.hungerbridge.paper.scheduler.PlatformScheduler;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -154,13 +155,13 @@ public final class PaperCommandExecutor implements CommandExecutor {
     // --- players ----------------------------------------------------------------------
 
     @Override
-    public List<String> onlinePlayerNames() {
+    public List<PlayerId> onlinePlayers() {
         // The online-player view is a concurrent snapshot on Paper and Folia.
-        List<String> names = new ArrayList<>();
+        List<PlayerId> online = new ArrayList<>();
         for (Player p : Bukkit.getOnlinePlayers()) {
-            names.add(p.getName());
+            online.add(PaperPlayers.id(p));
         }
-        return names;
+        return online;
     }
 
     @Override

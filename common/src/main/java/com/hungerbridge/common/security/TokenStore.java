@@ -74,7 +74,7 @@ final class TokenStore {
     }
 
     /** Null if the id is taken. {@code id} may be null for a random one. */
-    synchronized TokenManager.Token create(String id, String policyId, List<String> permissions, long expirySeconds) {
+    synchronized TokenManager.Token create(String id, String policyId, List<String> permissions, long expirySeconds, boolean uncollected) {
         if (expirySeconds < 0L || expirySeconds > TokenManager.MAX_EXPIRY_SECONDS) throw new IllegalArgumentException("invalid expiry: " + expirySeconds);
         String effectiveId = id != null && !id.isBlank() ? id : UUID.randomUUID().toString().replace("-", "");
         if (effectiveId.length() > TokenManager.MAX_ID_LENGTH || !effectiveId.equals(effectiveId.trim())
@@ -92,6 +92,7 @@ final class TokenStore {
         t.createdAt = Instant.now().getEpochSecond();
         t.expiry = expirySeconds > 0L ? t.createdAt + expirySeconds : 0L;
         if (permissions != null) t.permissions = new ArrayList<>(permissions);
+        t.uncollected = uncollected;
 
         add(t);
         return t;
@@ -110,7 +111,7 @@ final class TokenStore {
     /** The caller, unless it was revoked, rotated or removed since its request was authenticated. */
     private TokenManager.Token requireUsable(String callerId, String salt) throws TokenException {
         TokenManager.Token caller = get(callerId);
-        if (caller == null || caller.revoked || caller.isExpired() || !Objects.equals(caller.salt, salt)) {
+        if (caller == null || caller.revoked || caller.isExpired() || !caller.accepts(salt)) {
             throw new TokenException(TokenException.Reason.CALLER_NOT_USABLE, "The token can no longer be used");
         }
         return caller;
@@ -128,12 +129,24 @@ final class TokenStore {
     }
 
     /** See {@link TokenManager#mint}, which has checked the permissions. */
-    synchronized TokenManager.Token mint(String creatorId, String salt, List<String> permissions, String name, Long expirySeconds) throws TokenException {
+    synchronized TokenManager.Minted mint(String creatorId, String salt, TokenManager.Wish wish, int max) throws TokenException {
+        Long expirySeconds = wish.expirySeconds();
         TokenManager.Token creator = requireUsable(creatorId, salt);
         if (expirySeconds != null && (expirySeconds < 0L || expirySeconds > TokenManager.MAX_EXPIRY_SECONDS)) {
             throw new IllegalArgumentException("invalid expiry: " + expirySeconds);
         }
         long now = Instant.now().getEpochSecond();
+        TokenManager.Token before = wish.requestId() == null ? null : tokens.values().stream().filter(t -> creatorId.equals(t.mintedBy)
+                && wish.requestId().equals(t.requestId) && now - t.createdAt < TokenManager.REQUEST_ID_SECONDS).findFirst().orElse(null);
+        if (before != null) {
+            // Its secret goes out again only as long as nobody changed anything about it.
+            if (before.revoked || before.isExpired() || before.changed || !before.permissions.equals(wish.permissions())
+                    || !Objects.equals(before.name, wish.name()) || !Objects.equals(before.requestedExpiry, expirySeconds)
+                    || !Objects.equals(before.rateLimit(), wish.rateLimit())) {
+                throw new TokenException(TokenException.Reason.REQUEST_ID_USED, "Another request had this request_id, or the token it created has ended or got a new secret");
+            }
+            return new TokenManager.Minted(before, false);
+        }
         long expiry = expirySeconds == null ? now + TokenManager.DEFAULT_MINTED_SECONDS : expirySeconds == 0L ? 0L : now + expirySeconds;
         if (creator.expiry > 0L && (expiry == 0L || expiry > creator.expiry)) {
             if (expirySeconds != null) {
@@ -145,11 +158,11 @@ final class TokenStore {
 
         String rootId = creator.limitId();
         List<TokenManager.Token> minted = descendants(rootId);
-        if (minted.size() >= TokenManager.MAX_MINTED) {
+        if (minted.size() >= max) {
             // Only now, so that clients of an ended token are told why for as long as there is room.
             minted.stream().filter(t -> t.revoked || t.isExpired()).forEach(t -> tokens.remove(t.id));
-            if (descendants(rootId).size() >= TokenManager.MAX_MINTED) {
-                throw new TokenException(TokenException.Reason.TOO_MANY, "There are " + TokenManager.MAX_MINTED + " tokens in use that were created this way");
+            if (descendants(rootId).size() >= max) {
+                throw new TokenException(TokenException.Reason.TOO_MANY, "There are " + max + " tokens in use that were created this way");
             }
         }
 
@@ -157,16 +170,65 @@ final class TokenStore {
         t.id = UUID.randomUUID().toString().replace("-", "");
         t.salt = newSalt();
         t.policyId = creator.policyId;
-        t.permissions = new ArrayList<>(permissions);
+        t.permissions = new ArrayList<>(wish.permissions());
         t.createdAt = now;
         t.expiry = expiry;
-        t.name = name;
+        t.name = wish.name();
+        t.requestId = wish.requestId();
+        t.requestedExpiry = expirySeconds;
+        if (wish.rateLimit() != null) limit(t, wish.rateLimit());
         t.mintedBy = creator.id;
         t.rootId = rootId;
         List<String> ceiling = creator.mintedBy == null ? creator.permissions : creator.ceiling;
         t.ceiling = ceiling == null ? new ArrayList<>() : new ArrayList<>(ceiling);
         add(t);
+        return new TokenManager.Minted(t, true);
+    }
+
+    /** See {@link TokenManager#updateAs}, which has checked the permissions. */
+    synchronized TokenManager.Token update(String callerId, String salt, String id, TokenManager.Wish wish) throws TokenException {
+        TokenManager.Token t = requireManageable(callerId, salt, id);
+        if (id.equals(callerId)) throw new TokenException(TokenException.Reason.NOT_FOUND, "A token can't change itself, only those that it created");
+        if (t.revoked || t.isExpired()) throw new TokenException(TokenException.Reason.NOT_ACTIVE, "The token is revoked or expired, so it can't be changed");
+        long now = Instant.now().getEpochSecond();
+        long expiry = wish.expirySeconds() == null ? t.expiry : wish.expirySeconds() == 0L ? 0L : now + wish.expirySeconds();
+        // Those in between too: it must not outlive one that created it, or do more.
+        for (TokenManager.Token above = get(t.mintedBy); above != null; above = get(above.mintedBy)) {
+            if (wish.expirySeconds() != null && above.expiry > 0L && (expiry == 0L || expiry > above.expiry)) {
+                throw new TokenException(TokenException.Reason.EXPIRY_TOO_LATE, "The token can't expire after one that it goes back to, which has "
+                        + Math.max(0L, above.expiry - now) + " seconds left");
+            }
+            if (above.id.equals(callerId)) break;
+            if (wish.permissions() != null) TokenManager.requireHeld(wish.permissions(), above.permissions);
+        }
+        t.expiry = expiry;
+        if (wish.permissions() != null) t.permissions = new ArrayList<>(wish.permissions());
+        if (wish.name() != null) t.name = wish.name();
+        if (wish.rateLimit() != null) limit(t, wish.rateLimit());
+        t.changed = true;
+        for (TokenManager.Token below : descendants(id)) {
+            below.permissions = Permissions.intersect(below.permissions, t.permissions);
+            if (below.permissions.isEmpty()) below.revoked = true;
+            if (t.expiry > 0L && (below.expiry == 0L || below.expiry > t.expiry)) below.expiry = t.expiry;
+            if (wish.rateLimit() != null) limit(below, wish.rateLimit().atMost(below.rateLimit()));
+            below.changed = true;
+        }
+        save();
         return t;
+    }
+
+    private static void limit(TokenManager.Token t, RateLimits.Bucket limit) {
+        t.burst = limit.burst();
+        t.rps = limit.rps();
+    }
+
+    /** Somebody has its secret now. Returns whether nobody had it before. */
+    synchronized boolean collected(String id) {
+        TokenManager.Token t = get(id);
+        if (t == null || !t.uncollected) return false;
+        t.uncollected = false;
+        save();
+        return true;
     }
 
     /** The tokens that {@code id} minted, those that they minted, and so on. */
@@ -211,13 +273,33 @@ final class TokenStore {
         return true;
     }
 
-    /** Null for an unknown, revoked or expired token. */
-    synchronized TokenManager.Token rotate(String id) {
+    /**
+     * Null for an unknown, revoked or expired token.
+     *
+     * @param overlapSeconds how long the secret before goes on working, 0 = not at all
+     * @param signedWith     the salt of the secret that signed the request, if the token rotates itself.
+     *                       With its previous secret it can do that again, in case the answer got lost:
+     *                       then nobody has the current one, and the previous one works no longer than before
+     */
+    synchronized TokenManager.Token rotate(String id, long overlapSeconds, String signedWith) {
         TokenManager.Token t = get(id);
         if (t == null || t.revoked || t.isExpired()) return null;
+        if (overlapSeconds > 0L) {
+            long until = Instant.now().getEpochSecond() + Math.min(overlapSeconds, TokenManager.MAX_OVERLAP_SECONDS);
+            if (signedWith != null && !signedWith.equals(t.salt) && t.accepts(signedWith)) {
+                t.previousUntil = Math.min(t.previousUntil, until);
+            } else {
+                t.previousSalt = t.salt;
+                t.previousUntil = until;
+            }
+        } else {
+            t.previousSalt = null;
+            t.previousUntil = 0L;
+            // Whoever had the old secret may have created them to keep their access.
+            descendants(id).forEach(minted -> minted.revoked = true);
+        }
         t.salt = newSalt();
-        // Whoever had the old secret may have created them to keep their access.
-        descendants(id).forEach(minted -> minted.revoked = true);
+        t.changed = true;
         save();
         return t;
     }

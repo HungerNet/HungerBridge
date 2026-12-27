@@ -16,6 +16,7 @@ import com.hungerbridge.common.players.PlayerId;
 import com.hungerbridge.common.players.PlayerInfo;
 import com.hungerbridge.common.players.PlayerManager;
 import com.hungerbridge.common.players.PlayerQuery;
+import com.hungerbridge.common.security.HiddenPlayers;
 import com.hungerbridge.common.security.Permissions;
 import com.hungerbridge.common.security.TokenManager;
 import com.sun.net.httpserver.HttpExchange;
@@ -35,15 +36,17 @@ public final class PlayerHandlers {
 
     private PlayerHandlers() {}
 
-    public static List<ApiHandler> all(Config config, Logger logger, PlayerManager players) {
+    public static List<ApiHandler> all(Config config, Logger logger, PlayerManager players, HiddenPlayers hidden) {
         return List.of(
-                new Info(config, logger, players),
+                new Info(config, logger, players, hidden),
                 new Kick(config, logger, players),
                 new Ban(config, logger, players),
                 new Pardon(config, logger, players),
-                new WhitelistGet(config, logger, players),
+                new WhitelistGet(config, logger, players, hidden),
                 new WhitelistChange(config, logger, players),
-                new Message(config, logger, players));
+                new Message(config, logger, players),
+                new HiddenGet(config, logger, players, hidden),
+                new HiddenChange(config, logger, players, hidden));
     }
 
     private abstract static class PlayerHandler extends ApiHandler {
@@ -107,15 +110,23 @@ public final class PlayerHandlers {
         }
     }
 
-    /** GET /players/info?player= → who that is, and position, health and so on while online (null otherwise). */
+    /** GET /players/info?player= → who that is, and position, health and so on while online (null otherwise).
+     * The position needs {@code players.info}, the rest {@code players.info.basic}. */
     static final class Info extends PlayerHandler {
-        Info(Config config, Logger logger, PlayerManager players) {
-            super(config, logger, players, "/players/info", "GET", Permissions.PLAYERS_INFO);
+        private final HiddenPlayers hidden;
+
+        Info(Config config, Logger logger, PlayerManager players, HiddenPlayers hidden) {
+            super(config, logger, players, "/players/info", "GET", Permissions.PLAYERS_INFO_BASIC);
+            this.hidden = hidden;
         }
 
         @Override
         void handle(HttpExchange ex, JsonObject body) throws IOException, PlayerException, ServerTimeoutException {
-            PlayerInfo info = players.info(query(queryParameter(ex, "player"), null));
+            PlayerQuery query = query(queryParameter(ex, "player"), null);
+            PlayerInfo info = players.info(query);
+            // The same answer as for somebody this server doesn't know.
+            if (hidden.contains(info.id().uuid()) && !HttpUtil.checkAcl(ex, config, Permissions.PLAYERS_HIDDEN)) throw PlayerException.notFound(query);
+            boolean where = HttpUtil.checkAcl(ex, config, Permissions.PLAYERS_INFO);
             audit(ex, info.id());
             JsonObject resp = Json.obj("ok", true);
             info.id().toJson().entrySet().forEach(e -> resp.add(e.getKey(), e.getValue()));
@@ -127,10 +138,10 @@ public final class PlayerHandlers {
             resp.add("ban", ban == null ? JsonNull.INSTANCE
                     : Json.obj("reason", ban.reason(), "source", ban.source(), "created", ban.created(), "expires", ban.expires()));
             resp.addProperty("gamemode", live == null ? null : live.gamemode());
-            resp.addProperty("world", live == null ? null : live.world());
-            resp.addProperty("x", live == null ? null : live.x());
-            resp.addProperty("y", live == null ? null : live.y());
-            resp.addProperty("z", live == null ? null : live.z());
+            resp.addProperty("world", live == null || !where ? null : live.world());
+            resp.addProperty("x", live == null || !where ? null : live.x());
+            resp.addProperty("y", live == null || !where ? null : live.y());
+            resp.addProperty("z", live == null || !where ? null : live.z());
             resp.addProperty("health", live == null ? null : live.health());
             resp.addProperty("food", live == null ? null : live.food());
             resp.addProperty("level", live == null ? null : live.level());
@@ -188,15 +199,19 @@ public final class PlayerHandlers {
 
     /** GET /players/whitelist → {@code enabled} and every player on it. */
     static final class WhitelistGet extends PlayerHandler {
-        WhitelistGet(Config config, Logger logger, PlayerManager players) {
-            super(config, logger, players, "/players/whitelist", "GET", Permissions.PLAYERS_WHITELIST);
+        private final HiddenPlayers hidden;
+
+        WhitelistGet(Config config, Logger logger, PlayerManager players, HiddenPlayers hidden) {
+            super(config, logger, players, "/players/whitelist", "GET", Permissions.PLAYERS_WHITELIST_READ);
+            this.hidden = hidden;
         }
 
         @Override
         void handle(HttpExchange ex, JsonObject body) throws IOException, ServerTimeoutException {
             PlayerManager.Whitelist whitelist = players.whitelist();
             JsonArray list = new JsonArray();
-            whitelist.players().forEach(p -> list.add(p.toJson()));
+            boolean all = HttpUtil.checkAcl(ex, config, Permissions.PLAYERS_HIDDEN);
+            whitelist.players().stream().filter(p -> all || !hidden.contains(p.uuid())).forEach(p -> list.add(p.toJson()));
             JsonObject resp = Json.obj("ok", true, "enabled", whitelist.enabled());
             resp.add("players", list);
             HttpUtil.writeJson(ex, 200, resp);
@@ -237,6 +252,43 @@ public final class PlayerHandlers {
             if (message == null) throw new HttpUtil.BadRequestException("Missing field: message");
             PlayerManager.Change change = players.message(player, message);
             HttpUtil.writeJson(ex, 200, changed(ex, "message", change.player(), change.changed()));
+        }
+    }
+
+    /** GET /players/hidden → the players whom other tokens don't see. */
+    static final class HiddenGet extends PlayerHandler {
+        private final HiddenPlayers hidden;
+
+        HiddenGet(Config config, Logger logger, PlayerManager players, HiddenPlayers hidden) {
+            super(config, logger, players, "/players/hidden", "GET", Permissions.PLAYERS_HIDDEN);
+            this.hidden = hidden;
+        }
+
+        @Override
+        void handle(HttpExchange ex, JsonObject body) throws IOException {
+            JsonArray list = new JsonArray();
+            hidden.all().forEach(p -> list.add(p.toJson()));
+            HttpUtil.writeJson(ex, 200, Json.obj("ok", true, "players", list));
+        }
+    }
+
+    /** POST /players/hidden {@code {player, uuid?, hidden}}. With a UUID the server need not know the player. */
+    static final class HiddenChange extends PlayerHandler {
+        private final HiddenPlayers hidden;
+
+        HiddenChange(Config config, Logger logger, PlayerManager players, HiddenPlayers hidden) {
+            super(config, logger, players, "/players/hidden", "POST", Permissions.PLAYERS_HIDE);
+            this.hidden = hidden;
+        }
+
+        @Override
+        void handle(HttpExchange ex, JsonObject body) throws IOException, PlayerException, ServerTimeoutException {
+            PlayerQuery query = query(body);
+            if (!body.has("hidden")) throw new HttpUtil.BadRequestException("Missing field: hidden");
+            boolean hide = optBoolean(body, "hidden", true);
+            PlayerId player = query.uuid() != null ? new PlayerId(query.name(), query.uuid()) : players.info(query).id();
+            boolean changed = hidden.set(player, hide);
+            HttpUtil.writeJson(ex, 200, changed(ex, hide ? "hide" : "show", player, changed));
         }
     }
 }

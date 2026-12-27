@@ -23,7 +23,10 @@ import java.util.TreeSet;
  */
 public final class TokensConfig {
     private static final Set<String> KEYS =
-            Set.of("id", "default-expiry", "permissions", "allowed-ips", "rate-limit", "allowed-commands");
+            Set.of("id", "default-expiry", "permissions", "allowed-ips", "rate-limit", "allowed-commands", "created-tokens");
+    private static final Set<String> CREATED_TOKENS_KEYS = Set.of("max", "rate-limit", "allowed-ips");
+    /** The highest {@code created-tokens.max}: each takes memory, and time whenever one is created. */
+    static final int MAX_CREATED_TOKENS = 5000;
     private static final Set<String> RATE_LIMIT_KEYS = Set.of("burst", "rps");
 
     public final Map<String, TokenPolicy> policies = new LinkedHashMap<>();
@@ -43,8 +46,25 @@ public final class TokensConfig {
         /** What its tokens may run through /server/run; {@code null} = everything. */
         public AllowedCommands allowedCommands;
 
-        public boolean allowsAddress(String ip) {
-            return allowedIps == null || IpMatcher.matchesAny(allowedIps, ip);
+        /** How many tokens can be in use that go back to one token of this policy. */
+        public int maxCreated = TokenManager.MAX_MINTED;
+        /**
+         * The limit that each token created with one of this policy has for itself, unless a lower one was asked
+         * for; {@code null} = they all share the limit of the one they go back to.
+         */
+        public RateLimits.Bucket createdRateLimit;
+        /** Where created tokens may connect from instead of {@link #allowedIps}; {@code null} = the same. */
+        public List<String> createdAllowedIps;
+
+        /** Whether {@code token}, which has this policy, may be used from there. */
+        public boolean allowsAddress(TokenManager.Token token, String ip) {
+            List<String> allowed = addresses(token);
+            return allowed == null || IpMatcher.matchesAny(allowed, ip);
+        }
+
+        /** Where {@code token} may connect from; {@code null} = anywhere. */
+        public List<String> addresses(TokenManager.Token token) {
+            return token.mintedBy != null && createdAllowedIps != null ? createdAllowedIps : allowedIps;
         }
     }
 
@@ -142,11 +162,23 @@ public final class TokensConfig {
                 throw new IllegalArgumentException("allowed-commands: " + e.getMessage(), e);
             }
         }
-        if (raw.containsKey("rate-limit")) {
-            if (!(raw.get("rate-limit") instanceof Map<?, ?> limit)) throw new IllegalArgumentException("rate-limit must have 'burst' and 'rps'");
-            SecurityConfig.requireKnownKeys(limit, RATE_LIMIT_KEYS, "rate-limit.");
-            policy.rateLimit = new RateLimits.Bucket(positive(limit.get("burst"), "rate-limit.burst"), positive(limit.get("rps"), "rate-limit.rps"));
+        if (raw.containsKey("rate-limit")) policy.rateLimit = rateLimit(raw.get("rate-limit"), "rate-limit");
+        if (raw.containsKey("created-tokens")) {
+            if (!(raw.get("created-tokens") instanceof Map<?, ?> created)) throw new IllegalArgumentException("created-tokens must have " + String.join(", ", new TreeSet<>(CREATED_TOKENS_KEYS)));
+            SecurityConfig.requireKnownKeys(created, CREATED_TOKENS_KEYS, "created-tokens.");
+            if (created.containsKey("max")) {
+                policy.maxCreated = positive(created.get("max"), "created-tokens.max");
+                if (policy.maxCreated > MAX_CREATED_TOKENS) throw new IllegalArgumentException("created-tokens.max must be at most " + MAX_CREATED_TOKENS);
+            }
+            if (created.containsKey("rate-limit")) policy.createdRateLimit = rateLimit(created.get("rate-limit"), "created-tokens.rate-limit");
+            if (created.containsKey("allowed-ips")) policy.createdAllowedIps = SecurityConfig.addresses(created.get("allowed-ips"), "created-tokens.allowed-ips");
         }
+    }
+
+    private static RateLimits.Bucket rateLimit(Object value, String name) {
+        if (!(value instanceof Map<?, ?> limit)) throw new IllegalArgumentException(name + " must have 'burst' and 'rps'");
+        SecurityConfig.requireKnownKeys(limit, RATE_LIMIT_KEYS, name + ".");
+        return new RateLimits.Bucket(positive(limit.get("burst"), name + ".burst"), positive(limit.get("rps"), name + ".rps"));
     }
 
     private static int positive(Object value, String name) {
