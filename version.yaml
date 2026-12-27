@@ -1,17 +1,16 @@
 run: true
-version: "5-alpha.12"
+version: "5-beta.1"
 description: |
-  Security fixes. Update soon if the API can be reached from other machines, directly or through a proxy.
+  Tokens through the API: a program can create tokens for others, without the server console.
 
-  Fixed:
-  - Anyone who could reach the API could keep Minecraft from saving its worlds, without a token: the number of open connections had no limit
-  - During `/hb reload`, a token could do what neither the old nor the new files allow
-  - With the rate limit of tokens switched off or very high, a token could fill the memory and the disk
-  - A long `X-Forwarded-For` from a trusted proxy could keep a CPU core busy
-  - `/server/events` went on repeating older chat messages after its token had lost the permission for them
-  - Paper, Purpur and Folia: a mistyped or failed command was a 500, or had no output. It has Minecraft's message as output now
-  - After its jar was replaced while the server was running, HungerBridge gave no answers any more
+  New:
+  - `POST /auth/tokens` creates a token that can never do more than the one that creates it: no other permissions, the same policy limits, no later expiry and a shared rate limit
+  - `GET /auth/tokens` and `POST /auth/tokens/rotate`, `/revoke` and `/remove` manage these tokens. A token can manage only itself and those that go back to it
+  - New permissions: `tokens.create`, `tokens.list`, `tokens.rotate` and `tokens.revoke`
+  - `/hb token list` shows which token created another. `rotate`, `revoke` and `remove` also end the tokens that this one created
 
   Before updating:
-  - A token without a rate limit gets a 429 if it sends hundreds of requests per second for minutes
+  - A policy with `"*"` includes the new permissions
+  - Don't go back to an older version while tokens created through the API are in use: it doesn't know their restrictions
+  - Python: HungerBridgePy 2-alpha.1 has methods for all of this
   - Full list: https://github.com/HungerNet/HungerBridge/blob/main/CHANGELOG.md

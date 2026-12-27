@@ -79,7 +79,8 @@ public final class CommonCommandHandler {
                 if (tokens.isEmpty()) out.add(BridgeMessage.info("No tokens. Create one with /hb token create <id> <policy>"));
                 for (TokenManager.Token t : tokens.values()) {
                     out.add(BridgeMessage.detail(t.id, "policy " + t.policyId + " · " + (t.revoked ? "revoked" : t.isExpired() ? "expired" : "active")
-                            + " · expires " + (t.expiry > 0 ? Instant.ofEpochSecond(t.expiry).toString() : "never")));
+                            + " · expires " + (t.expiry > 0 ? Instant.ofEpochSecond(t.expiry).toString() : "never")
+                            + (t.mintedBy == null ? "" : " · created by " + t.mintedBy + (t.name == null ? "" : " as \"" + t.name + "\""))));
                 }
             }
             case "create" -> {
@@ -151,6 +152,7 @@ public final class CommonCommandHandler {
 
     private static void change(TokenManager tm, String action, String title, String id, List<BridgeMessage> out) {
         out.add(BridgeMessage.header(title));
+        int minted = tm.mintedFrom(id).size();
         switch (action) {
             case "rotate" -> {
                 TokenManager.IssueResult rotated = tm.rotateTokenWithPickup(id, PICKUP_TTL_SECONDS);
@@ -159,17 +161,26 @@ public final class CommonCommandHandler {
                     return;
                 }
                 out.add(BridgeMessage.success(id + " has a new secret; the old secret no longer works"));
+                minted(minted, "revoked", out);
                 pickup(rotated, out);
             }
             case "revoke" -> {
-                if (tm.revokeToken(id)) out.add(BridgeMessage.success(id + " can no longer authenticate"));
-                else out.add(BridgeMessage.error("No token with id " + id));
+                if (tm.revokeToken(id)) {
+                    out.add(BridgeMessage.success(id + " can no longer authenticate"));
+                    minted(minted, "revoked", out);
+                } else out.add(BridgeMessage.error("No token with id " + id));
             }
             default -> {
-                if (tm.removeToken(id)) out.add(BridgeMessage.success(id + " was deleted"));
-                else out.add(BridgeMessage.error("No token with id " + id));
+                if (tm.removeToken(id)) {
+                    out.add(BridgeMessage.success(id + " was deleted"));
+                    minted(minted, "deleted", out);
+                } else out.add(BridgeMessage.error("No token with id " + id));
             }
         }
+    }
+
+    private static void minted(int count, String what, List<BridgeMessage> out) {
+        if (count > 0) out.add(BridgeMessage.warning("Also " + what + ": " + count + (count == 1 ? " token" : " tokens") + " created with it through the API"));
     }
 
     private static void pickup(TokenManager.IssueResult issued, List<BridgeMessage> out) {

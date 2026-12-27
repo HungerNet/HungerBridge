@@ -142,11 +142,16 @@ final class ReplayGuard {
      * those of other tokens. And those go on working, because the room is shared among the tokens.
      */
     synchronized TokenManager.VerifyResult claim(String tokenId, String nonce, long timestamp, long skewOverride) {
+        return claim(tokenId, tokenId, nonce, timestamp, skewOverride);
+    }
+
+    /** @param shareId whose share of the room the nonce takes: a token's and those it created are one */
+    synchronized TokenManager.VerifyResult claim(String tokenId, String shareId, String nonce, long timestamp, long skewOverride) {
         long expiry = timestamp + retention(skew(skewOverride));
         long keepUntil = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(expiry - clock.getAsLong());
         String key = key(tokenId, nonce);
         if (nonces.containsKey(key)) return TokenManager.VerifyResult.NONCE_REPLAY;
-        Share share = share(tokenId);
+        Share share = share(shareId);
         if (nonces.size() >= maxNonces && share.nonces >= maxNonces / shares.size()) {
             if (!warned && logger != null) {
                 logger.warn("Token " + tokenId + " sent so many requests that no more can be remembered: it has to wait until the older ones"

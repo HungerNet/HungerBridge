@@ -107,7 +107,7 @@ public final class TokensConfig {
                 logger.warn("policies.yaml: 'permissions' of policy '" + policy.id + "' is not a list, so it grants nothing");
             }
             if (logger != null && !policy.permissions.contains("*")) {
-                for (String wildcard : List.of("server.*", "players.*")) {
+                for (String wildcard : List.of("server.*", "players.*", "tokens.*")) {
                     Set<String> apart = new TreeSet<>(Permissions.EXPLICIT_ONLY);
                     apart.removeIf(node -> !node.startsWith(wildcard.substring(0, wildcard.length() - 1)));
                     if (!policy.permissions.contains(wildcard) || apart.stream().anyMatch(policy.permissions::contains)) continue;

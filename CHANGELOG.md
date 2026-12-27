@@ -1,5 +1,21 @@
 # Changelog
 
+## 5-beta.1: tokens through the API
+
+### Added
+* **`POST /auth/tokens` creates tokens through the API**, for a token with the new permission `tokens.create`. The new one can never
+  do more than its creator: it gets only permissions that the creator has, the limits of the same policy, no later expiry
+  and a share of the same rate limit. It ends when its creator is revoked, rotated or removed. See ENDPOINTS.md.
+* **`GET /auth/tokens`, `POST /auth/tokens/rotate`, `/revoke` and `/remove` manage them**, with the new permissions `tokens.list`,
+  `tokens.rotate` and `tokens.revoke` (also for `/remove`). A token can manage itself and those that go back to it. Any other is a 404,
+  also for `*`, because a new secret for a token with more permissions would be a way to get them.
+* `/hb token list` shows which token created another, and as what, and `rotate`, `revoke` and `remove` say how many ended with it.
+
+### Before updating
+* A policy with `"*"` includes the new permissions. `tokens.*` includes only `tokens.list`.
+* Don't go back to an older version while tokens created this way are in use: it doesn't know their restrictions, so they
+  would get every permission of their policy, and revoking the creator would not end them.
+
 ## 5-alpha.12: security fixes
 
 ### Security

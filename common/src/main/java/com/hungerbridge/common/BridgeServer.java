@@ -22,6 +22,7 @@ import com.hungerbridge.common.http.v2.ServerStopHandler;
 import com.hungerbridge.common.http.v2.StatusHandler;
 import com.hungerbridge.common.http.v2.StreamHandler;
 import com.hungerbridge.common.http.v2.SystemHandlers;
+import com.hungerbridge.common.http.v2.TokenHandlers;
 import com.hungerbridge.common.http.v2.WorldHandlers;
 import com.hungerbridge.common.security.IpMatcher;
 import com.hungerbridge.common.security.TokenManager;
@@ -164,6 +165,7 @@ public final class BridgeServer {
         List<ApiHandler> api = new ArrayList<>();
         api.add(new PingHandler(config, logger));
         api.add(new AuthCheckHandler(config, logger));
+        api.addAll(TokenHandlers.all(config, logger));
         api.add(new RunHandler(config, logger, executor));
         api.add(new ServerStopHandler(config, logger, this::stopMinecraftServer));
         api.add(new LogHandler(config, logger));
@@ -191,7 +193,8 @@ public final class BridgeServer {
     private void warnAboutExposure(InetSocketAddress address) {
         if (logger == null || address.getAddress() == null || address.getAddress().isLoopbackAddress()) return;
         logger.warn("The API listens on " + address.getAddress().getHostAddress() + " without encryption: anyone on the network path can read"
-                + " command output, the console and the secret of a token while it is picked up. Set bind-address to 127.0.0.1 and put a"
+                + " command output, the console and the secret of a token while it is picked up, created or rotated."
+                + " Set bind-address to 127.0.0.1 and put a"
                 + " reverse proxy with TLS, a VPN or an SSH tunnel in front of it, and let a firewall admit only the clients you know");
     }
 

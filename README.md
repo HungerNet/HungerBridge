@@ -67,6 +67,34 @@ boot-tested in CI on a real server with that one jar (see [BUILDING.md](BUILDING
    Later runs use the token directly:
    `BridgeClient("http://127.0.0.1:1913", token_id="my-bot", token_secret="<64 hex>")`.
 
+### Tokens for other programs
+
+A client whose policy has the permission `tokens.create` can create tokens for others, without the server console:
+
+```yaml
+policies:
+  - id: issuer
+    permissions: ["tokens.create", "tokens.list", "tokens.rotate", "tokens.revoke", "players.list", "world.tps"]
+```
+
+```python
+from datetime import timedelta
+
+token = client.createToken(["players.list"], timedelta(hours=1), name="dashboard")
+dashboard = BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret)
+client.listTokens()                                # what it created
+new = client.rotateToken(token.token_id)           # a new secret
+client.revokeToken(token.token_id)                 # or removeToken()
+client.rotateToken()                               # a new secret for client itself: store client.credentials
+```
+
+A new token never gets more than its creator has: only permissions from the creator's own, the same policy limits, no later expiry
+and a shared rate limit. It stops working when its creator is revoked, rotated or removed. `/hb token list` shows who created which. Through the API, a token can manage
+only itself and the tokens that go back to it; the others are managed on the console. Details:
+ENDPOINTS.md → *POST /auth/tokens* and *Manage tokens*. HungerBridgePy has tutorials for
+[creating](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/internals/13-tokens-for-other-programs.md) and
+[managing](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/internals/14-managing-tokens.md) tokens.
+
 ### From CalagoAPI (Calagopus panel)
 
 The `calagoapi-minecraft` extension of [CalagoAPI](https://github.com/HungerNet/CalagoAPI)
@@ -86,7 +114,7 @@ HungerBridge writes its own messages as the `HungerBridge` logger, so every load
 logger. On Fabric (vanilla console layout):
 
 ```text
-[10:53:54] [Server thread/INFO]: [HungerBridge] HTTP API listening on 127.0.0.1:1913 (protocol v2, 30 endpoints)
+[10:53:54] [Server thread/INFO]: [HungerBridge] HTTP API listening on 127.0.0.1:1913 (protocol v2, 35 endpoints)
 [10:53:54] [CustomThread/CUSTOMLEVEL]: [CustomLogger] example message
 ```
 
@@ -124,6 +152,8 @@ default applies, and the log says so.
 endpoint checks are reported in the log at load time. Only policies in this file exist, and
 `default-expiry` must be a number of seconds. `server.run` is full control of the server; `server.*` includes neither it nor `server.stop`,
 and `players.*` doesn't include kicking, banning, the whitelist or messages, but it does include where a player is (`players.info`).
+`tokens.create` lets a token create others that can do no more than itself, and `tokens.list`, `tokens.rotate` and `tokens.revoke` let it
+manage them; `tokens.*` includes only `tokens.list`.
 A policy can also limit its tokens to certain addresses (`allowed-ips`), requests per second (`rate-limit`) and
 commands (`allowed-commands`), see ENDPOINTS.md → *Limits of a policy*. A mistake in one of them, a setting that doesn't
 exist, or a setting or policy that is there twice makes the file invalid: at startup no policy exists then, and
@@ -138,14 +168,14 @@ otherwise the tokens of each work on both.
 
 The audit log, `logs/<date>.audit.log`, has every request with a valid token and every pickup: the token
 (`token_id=`), what the client sent (`params={…}`) and, for `/players/*`, whom it was about (`player=`, `uuid=`,
-`changed=`). Of all others it has the first few per address and minute, then `unlisted_requests=` says how many more
+`changed=`) or, for `/auth/tokens`, which token it created (`created=`) or changed (`target=`). Of all others it has the first few per address and minute, then `unlisted_requests=` says how many more
 there were. They have a `token_id=` too if that token signed them but is revoked, expired, over its limit or not
 allowed at that address. An id that nobody proved is a `claimed_id=`.
 
 ## Remote access
 
 The API speaks plain HTTP. Anyone on the network path can read command output, the console and
-a token's secret while it is picked up. Keep `bind-address: 127.0.0.1` and use a VPN, an SSH tunnel
+a token's secret while it is picked up, created or rotated through the API. Keep `bind-address: 127.0.0.1` and use a VPN, an SSH tunnel
 or a reverse proxy with TLS on the same machine, for example Caddy:
 
 ```
@@ -199,6 +229,8 @@ changes the number.
 /hb token revoke <id>
 /hb token remove <id>
 ```
+
+`rotate` and `revoke` also revoke the tokens that this one created through the API, and `remove` deletes them.
 
 `/hb` is short for `/hungerbridge`. "Console" means typed on the server console or sent through RCON:
 players, command blocks, data pack functions and other plugins can't use it.

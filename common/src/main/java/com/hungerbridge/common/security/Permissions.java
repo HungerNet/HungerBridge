@@ -40,6 +40,10 @@ public final class Permissions {
     public static final String SYSTEM_GC = "system.gc";
     public static final String SYSTEM_THREADS = "system.threads";
     public static final String SYSTEM_NETWORK = "system.network";
+    public static final String TOKENS_CREATE = "tokens.create";
+    public static final String TOKENS_LIST = "tokens.list";
+    public static final String TOKENS_ROTATE = "tokens.rotate";
+    public static final String TOKENS_REVOKE = "tokens.revoke";
 
     /** Every node an endpoint checks. */
     public static final Set<String> KNOWN = Set.of(
@@ -47,18 +51,23 @@ public final class Permissions {
             PLAYERS_LIST, PLAYERS_INFO, PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_MESSAGE,
             EVENTS_READ, EVENTS_CHAT, EVENTS_AUDIT,
             WORLD_TPS, WORLD_MSPT, WORLD_TIME, WORLD_WEATHER, WORLD_CHUNKS, WORLD_ENTITIES,
-            SYSTEM_UPTIME, SYSTEM_CPU, SYSTEM_MEMORY, SYSTEM_GC, SYSTEM_THREADS, SYSTEM_NETWORK);
+            SYSTEM_UPTIME, SYSTEM_CPU, SYSTEM_MEMORY, SYSTEM_GC, SYSTEM_THREADS, SYSTEM_NETWORK,
+            TOKENS_CREATE, TOKENS_LIST, TOKENS_ROTATE, TOKENS_REVOKE);
 
     /**
-     * Nodes that control the server or act on players. Only their own name or {@code *} grants
+     * Nodes that control the server, act on players or change tokens. Only their own name or {@code *} grants
      * them, so that nobody hands out control by writing {@code server.*} next to
      * {@code world.*}, and a policy with {@code players.*} from the time when that meant the
      * player list doesn't let its tokens ban.
      */
     public static final Set<String> EXPLICIT_ONLY = Set.of(SERVER_RUN, SERVER_STOP,
-            PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_MESSAGE);
+            PLAYERS_KICK, PLAYERS_BAN, PLAYERS_WHITELIST, PLAYERS_MESSAGE,
+            TOKENS_CREATE, TOKENS_ROTATE, TOKENS_REVOKE);
 
-    /** Whether {@code granted} includes {@code node}. */
+    /**
+     * Whether {@code granted} includes {@code node}, which can be a wildcard: only the same or a
+     * wider one includes it, never a list of all its nodes, because it also grants later ones.
+     */
     public static boolean matches(String node, Collection<String> granted) {
         if (node == null || node.isBlank() || granted == null) return false;
         for (String permission : granted) {
@@ -68,6 +77,14 @@ public final class Permissions {
                     && node.startsWith(permission.substring(0, permission.length() - 1))) return true;
         }
         return false;
+    }
+
+    /** What both lists grant: of a node and a wildcard that includes it, the node. */
+    public static List<String> intersect(Collection<String> a, Collection<String> b) {
+        List<String> both = new ArrayList<>();
+        for (String node : normalize(a)) if (matches(node, b)) both.add(node);
+        for (String node : normalize(b)) if (matches(node, a)) both.add(node);
+        return normalize(both);
     }
 
     /** Trimmed, de-duplicated nodes in their original order. */

@@ -17,8 +17,8 @@ raises `HungerBridgeProtocolError`). HungerBridge 5.x speaks protocol 2. Python 
 |---|---|---|
 | 400 | `bad_request` | body is not a JSON object or has more than 64 values or 8 levels, a query of more than 4096 characters or 64 parameters, a field has the wrong type or an invalid value, a required field is missing |
 | 401 | `unauthorized` | `missing_credentials`, `invalid_credentials` (unknown token *or* bad signature — deliberately indistinguishable), `timestamp_out_of_range`, `nonce_replay`, `token_revoked`, `token_expired`, `auth_version_too_old` / `auth_version_unsupported`, `query_not_signed` |
-| 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`), `ip_not_allowed_for_token` and `command_not_allowed` (the token's policy) |
-| 404 | `not_found` | unknown endpoint or pickup |
+| 403 | `forbidden` | token lacks the endpoint's permission node; `ip_not_allowed` (security.yaml `ips`), `ip_not_allowed_for_token` and `command_not_allowed` (the token's policy); `permission_not_held`, `expiry_too_late` and `too_many_tokens` (`/auth/tokens`); `token_not_active` (`/auth/tokens/rotate`) |
+| 404 | `not_found` | unknown endpoint or pickup; `token_not_found` (`/auth/tokens/*`: the token did not create one with that id) |
 | 404 | `player_not_found` / `player_not_online` | `/players/*` |
 | 405 | `method_not_allowed` | `Allow` header names the method |
 | 413 | `request_too_large` | body > 256 KiB |
@@ -80,6 +80,9 @@ sent as the header `X-Pickup-Passkey` instead, which keeps it out of proxy acces
 client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<hex>")
 ```
 
+A token with the node `tokens.create` can create others through [`POST /auth/tokens`](#post-authtokens), and
+[manage](#manage-tokens-authtokens) them with `tokens.list`, `tokens.rotate` and `tokens.revoke`.
+
 ### Permission nodes
 
 `server.ping`, `server.meta`, `server.status`, `server.run`, `server.stop`, `server.log`,
@@ -87,11 +90,13 @@ client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<h
 `players.kick`, `players.ban`, `players.whitelist`, `players.message`, `world.tps`,
 `world.mspt`, `world.time`, `world.weather`, `world.chunks`, `world.entities`,
 `system.uptime`, `system.cpu`, `system.memory`, `system.gc`, `system.threads`,
-`system.network`. Wildcards: `server.*`, `events.*`, `players.*`, `world.*`, `system.*`, `*`.
+`system.network`, `tokens.create`, `tokens.list`, `tokens.rotate`,
+`tokens.revoke`. Wildcards: `server.*`, `events.*`, `players.*`, `world.*`, `system.*`, `tokens.*`, `*`.
 
 `server.*` does not include `server.run` and `server.stop`, and `players.*` does not include
 `players.kick`, `players.ban`, `players.whitelist` and `players.message`: only their own name
-or `*` grants them. `players.*` does include `players.info`, which tells where a player is, and `events.*`
+or `*` grants them. The same goes for `tokens.create`, `tokens.rotate` and
+`tokens.revoke`, so `tokens.*` is only `tokens.list`. `players.*` does include `players.info`, which tells where a player is, and `events.*`
 what players say. `server.stream`, also in `server.*`, is the whole console: the chat, the IP address of every player
 who joins and, on Paper, the commands that players type, private messages included. A wildcard also grants the nodes that
 later versions add to its group, so list nodes by name for a token that should never get more. `/auth/check` needs no
@@ -113,7 +118,8 @@ policies:
 * `allowed-ips`: where its tokens may connect from. It applies in addition to `ips` in
   `security.yaml`, so an address must pass both. An empty list admits nobody. It does not apply to the pickup
   link of a new token, which has no signature yet.
-* `rate-limit`: replaces `per-token` of `security.yaml` for its tokens. Each token has its own bucket. `per-ip`
+* `rate-limit`: replaces `per-token` of `security.yaml` for its tokens. Each token has its own bucket, but shares it with those it
+  creates through `/auth/tokens`. `per-ip`
   still applies as well, so raise it too for a client that needs more than that.
 * `allowed-commands`: what its tokens may run through `/server/run`. An empty list allows nothing.
   * Only the command's name counts, in any case, with or without `/`. Its arguments are not checked:
@@ -147,6 +153,11 @@ Without a rate limit, a token can still get a 429: the server remembers the nonc
 |---|---|---|---|
 | `GET /ping` | `server.ping` | `server_time` (epoch ms) | `isOk()`, `getServerTime()`, `getPing()` |
 | `GET /auth/check` | — | `token_id`, `policy_id`, `permissions` (effective), `expiry` (unix s, 0 = never), `allowed_ips` (null = no limit), `rate_limit` (`burst`, `rps`), `allowed_commands` (null = all) | `getTokenInfo()` |
+| `POST /auth/tokens` | `tokens.create` | `token_id`, `token_secret`, `permissions`, `expiry` (unix s, 0 = never) | `createToken(permissions, expires_in=None, name=None)` |
+| `GET /auth/tokens` | `tokens.list` | `tokens`: `token_id`, `name`, `created_by`, `created_at`, `expiry` (unix s), `status` (`active`/`revoked`/`expired`), `permissions` | `listTokens()` |
+| `POST /auth/tokens/rotate` | `tokens.rotate` | `token_id`, `token_secret`, `permissions`, `expiry`, `also_ended` | `rotateToken(token_id=None)` |
+| `POST /auth/tokens/revoke` | `tokens.revoke` | `changed`, `token_id`, `also_ended` | `revokeToken(token_id)` |
+| `POST /auth/tokens/remove` | `tokens.revoke` | `changed`, `token_id`, `also_ended` | `removeToken(token_id)` |
 | `GET /server/meta` | `server.meta` | `platform` (`paper`/`folia`/`fabric`/`neoforge`), `minecraft_version`, `bridge_version`, `port`, `protocol_version`, `auth_versions` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
 | `GET /server/status` | `server.status` | `tps`, `tps_1m`, `tps_5m`, `tps_15m`, `mspt`, `players_online`, `players_max`, `players` (names, capped by `players.max-list`), `heap_used_bytes`, `heap_committed_bytes`, `heap_max_bytes`, `process_used_bytes`, `uptime_ms` | `getStatus()` |
 | `POST /server/run` | `server.run` | `output` (feedback lines) | `runCommand(command, show_console=False)` |
@@ -180,6 +191,68 @@ Notes: dimension keys are by environment (the overworld is always `world`); a wo
 could not be sampled reports `-1`. TPS on Folia is the TPS of the region owning the
 overworld spawn. Unavailable metrics report `-1` (weather: `unknown`), also when the server hangs and
 doesn't answer within 2 s.
+
+### `POST /auth/tokens`
+
+```json
+{ "permissions": ["players.list", "world.tps"], "expiry_seconds": 3600, "name": "dashboard" }
+→ { "ok": true, "token_id": "3f9d0c5a7b1e4d2c8a6f0e9b7c5d3a10", "token_secret": "<64 hex>",
+    "permissions": ["players.list", "world.tps"], "expiry": 1763736834 }
+```
+
+Creates a token that can never do more than the one that signed the request:
+
+* **Permissions**: at least one, and only those that the creator has (403 `permission_not_held`). A wildcard needs
+  the same wildcard or `*`, because it also grants the nodes of later versions. Unknown nodes are a 400.
+* **Policy**: the creator's, with its `allowed-ips` and `allowed-commands`. The new token doesn't get the policy's permissions,
+  only those that were asked for, and it loses the ones that the policy loses later. If the policy gains some, it doesn't get them.
+* **Expiry**: `expiry_seconds`, 0 = never, but not after the creator's (403 `expiry_too_late`). The default is a day, or
+  as long as the creator has left if that is less.
+* **Limits**: the rate limit, the streams per token (16) and the room for nonces are shared between a token from the
+  console and all those that began with it. At most 100 of these can be in use (403 `too_many_tokens`); expired and revoked ones don't count.
+* **End**: revoking the creator or giving it a new secret (`/hb token revoke`, `rotate`) revokes them as well, because whoever
+  had a leaked secret may have created some. `/hb token remove` deletes them. Each can also be revoked on its own.
+
+If `tokens.create` is among the permissions, the new token can create others in turn, under the same rules.
+
+`name` (optional) says what the token is for: 1–64 letters, digits, `_`, `.`, `-` and spaces. `/hb token list` and `GET /auth/tokens`
+show it. It has no other effect and need not be unique.
+
+The server chooses the id, and this answer is the only copy of the secret. It is as confidential as the answer to a pickup: don't
+let it cross a network without encryption (see *Remote access* in the README). The audit log has the
+creator (`token_id=`), what was asked for and the new id (`created=`), never the secret. A field other than these three is a
+400, so that a mistyped one isn't ignored. After a lost connection it isn't known whether the token was
+created; `GET /auth/tokens` tells, or just create another, the first one expires.
+
+### Manage tokens: `/auth/tokens/*`
+
+```json
+GET /auth/tokens
+→ { "ok": true, "tokens": [ { "token_id": "3f9d0c5a…", "name": "dashboard", "created_by": "issuer", "created_at": 1763733234,
+    "expiry": 1763736834, "status": "active", "permissions": ["players.list", "world.tps"] } ] }
+
+POST /auth/tokens/rotate   { "token_id": "3f9d0c5a…" }
+→ { "ok": true, "token_id": "3f9d0c5a…", "token_secret": "<64 hex>", "permissions": ["players.list", "world.tps"],
+    "expiry": 1763736834, "also_ended": 0 }
+
+POST /auth/tokens/revoke   { "token_id": "3f9d0c5a…" }
+POST /auth/tokens/remove   { "token_id": "3f9d0c5a…" }
+→ { "ok": true, "changed": true, "token_id": "3f9d0c5a…", "also_ended": 0 }
+```
+
+A token can manage **itself and the tokens that go back to it**: those it created, those that they created, and so on. Any
+other id is a 404 `token_not_found`, whether it exists or not, also for a token with `*`: a new secret for a token with more permissions would
+be a way to get them. Tokens from the console, other than the one that sends the request, are managed with `/hb token`.
+
+* **rotate** gives the token a new secret. The old one stops working at once; id, permissions and expiry stay. A revoked or expired
+  token can't get one (403 `token_not_active`).
+* **revoke** ends the token but keeps it in the lists. `changed` is false if it was revoked already.
+* **remove** also deletes it, so its clients get `invalid_credentials` instead of `token_revoked`.
+* All three also end the tokens that go back to it; `also_ended` counts those that were usable.
+
+`token_id` is always required, so that nobody ends their own token by leaving it out. **A token that rotates itself** gets
+its new secret in this one answer. If that is lost, only `/hb token rotate` on the console helps. The answer to an own `revoke` or
+`remove` still arrives, and it is the last one. The audit log has the id as `target=`.
 
 ### `POST /server/run`
 

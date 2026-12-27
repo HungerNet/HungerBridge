@@ -328,7 +328,7 @@ public final class HttpUtil {
             if (policy != null && !policy.allowsAddress(remoteIp(ex))) {
                 return refuse(ex, tokenId, AuthResult.fail(403, "forbidden", "ip_not_allowed_for_token"));
             }
-            long wait = consume("token", tokenId, tokenRateLimit(policy, rules));
+            long wait = consume("token", token.limitId(), tokenRateLimit(policy, rules));
             if (wait > 0L) {
                 AuthResult r = AuthResult.fail(429, "rate_limited", null);
                 r.retryAfterSeconds = wait;
@@ -408,13 +408,20 @@ public final class HttpUtil {
     }
 
     /**
-     * Token permissions + policy permissions. None if the token's policy doesn't exist: nobody
+     * Token permissions + policy permissions. A token that another one created has only its own, and of
+     * those only what the token it goes back to still has: a change of the policy counts for both.
+     * None if the token's policy does not exist: nobody
      * knows what the policy took away from it.
      */
     public static List<String> mergedPermissions(TokenManager.Token token, Config.Rules rules) {
         LinkedHashSet<String> perms = new LinkedHashSet<>();
         TokensConfig.TokenPolicy policy = policy(token, rules);
         if (token != null && policy == null && !isBlank(token.policyId)) return List.of();
+        if (token != null && token.mintedBy != null) {
+            if (token.ceiling != null) perms.addAll(token.ceiling);
+            if (policy != null) perms.addAll(policy.permissions);
+            return Permissions.intersect(token.permissions, perms);
+        }
         if (token != null && token.permissions != null) perms.addAll(token.permissions);
         if (policy != null) perms.addAll(policy.permissions);
         return Permissions.normalize(perms);
@@ -423,6 +430,11 @@ public final class HttpUtil {
     /** Token authenticated for the current request (null before/without authentication). */
     public static TokenManager.Token authToken(HttpExchange ex) {
         return RequestState.of(ex).token;
+    }
+
+    /** The salt of the secret that signed the current request. */
+    public static String authSalt(HttpExchange ex) {
+        return RequestState.of(ex).salt;
     }
 
     public static String authTokenId(HttpExchange ex) {

@@ -27,6 +27,10 @@ public final class TokenManager {
     /** Longest accepted {@code X-Auth-Nonce} and {@code X-Auth-Id}: both are kept in memory. */
     public static final int MAX_NONCE_LENGTH = 128;
     public static final int MAX_ID_LENGTH = 128;
+    /** Usable tokens that one token of the console and those it led to can have created. */
+    public static final int MAX_MINTED = 100;
+    /** The lifetime of a minted token when none is asked for. */
+    public static final long DEFAULT_MINTED_SECONDS = 86_400L;
     /** 100 years; a larger number would overflow into one that means "never". */
     public static final long MAX_EXPIRY_SECONDS = 100L * 366 * 86_400;
 
@@ -39,6 +43,22 @@ public final class TokenManager {
         public long createdAt = 0L;
         /** Epoch seconds, 0 = never. */
         public long expiry = 0L;
+        /** What a minted token is for, in the words of its creator; {@code null} if it didn't say. */
+        public String name;
+        /** The token that created this one through the API; {@code null} for a token of the console. */
+        public String mintedBy;
+        /** The token of the console at the start of the chain of {@link #mintedBy}. */
+        public String rootId;
+        /**
+         * The own permissions of {@link #rootId}. A minted token has only those of its
+         * {@link #permissions} that this list or its policy grants.
+         */
+        public List<String> ceiling;
+
+        /** Whose limits its requests count towards: a token gets no more of them by creating others. */
+        public String limitId() {
+            return rootId == null ? id : rootId;
+        }
 
         public boolean isExpired() {
             return expiry > 0L && Instant.now().getEpochSecond() > expiry;
@@ -59,6 +79,18 @@ public final class TokenManager {
         public String pickupId;
         public String passkey;
         public String tokenId;
+    }
+
+    /** Why a token could not create or change another one. */
+    public static final class TokenException extends Exception {
+        public enum Reason { CALLER_NOT_USABLE, NOT_FOUND, NOT_ACTIVE, PERMISSION_NOT_HELD, EXPIRY_TOO_LATE, TOO_MANY }
+
+        public final Reason reason;
+
+        TokenException(Reason reason, String message) {
+            super(message);
+            this.reason = reason;
+        }
     }
 
     public enum VerifyResult {
@@ -187,7 +219,7 @@ public final class TokenManager {
     public VerifyResult commit(String tokenId, String salt, String timestampStr, String nonce, long allowedSkewSeconds) {
         VerifyResult result = check(tokenId, salt, nonce);
         if (result != VerifyResult.OK) return result;
-        return replays.claim(tokenId, nonce, Long.parseLong(timestampStr.trim()), allowedSkewSeconds);
+        return replays.claim(tokenId, store.get(tokenId) instanceof Token t ? t.limitId() : tokenId, nonce, Long.parseLong(timestampStr.trim()), allowedSkewSeconds);
     }
 
     /** {@link #verifySignature} of a version 1 signature, followed by {@link #commit}. */
@@ -243,7 +275,66 @@ public final class TokenManager {
         return withPickup(store.create(id, null, permissions, expirySeconds), pickupTtlSeconds);
     }
 
-    /** Gives an active token a new secret; its expiry stays. Null for an unknown, revoked or expired token. */
+    /**
+     * Creates a token on behalf of another one, which can never do more than its creator: it has the
+     * creator's policy with all its limits, only permissions that the creator has, and ends no later.
+     * It is revoked when the creator is revoked or gets a new secret, and removed with it.
+     *
+     * @param salt          of the secret that signed the request: whoever holds an older one can't mint
+     * @param held          the creator's effective permissions
+     * @param permissions   what the new token gets
+     * @param name          what it is for, or {@code null}
+     * @param expirySeconds 0 = never, {@code null} = {@link #DEFAULT_MINTED_SECONDS}, or less if the creator ends before
+     */
+    public synchronized Token mint(String creatorId, String salt, List<String> held, List<String> permissions, String name, Long expirySeconds) throws TokenException {
+        for (String node : permissions) {
+            if (!Permissions.matches(node, held)) {
+                throw new TokenException(TokenException.Reason.PERMISSION_NOT_HELD, "The token can't grant '" + node + "', which it doesn't have itself");
+            }
+        }
+        return store.mint(creatorId, salt, permissions, name, expirySeconds);
+    }
+
+    /** What {@link #rotateAs}, {@link #revokeAs} and {@link #removeAs} did. */
+    public record Change(Token token, boolean changed, int alsoEnded) {}
+
+    /** {@link #rotateToken} on behalf of a token: itself, or one that goes back to it. {@code salt}: see {@link #mint}. */
+    public synchronized Change rotateAs(String callerId, String salt, String id) throws TokenException {
+        store.requireManageable(callerId, salt, id);
+        int others = mintedFrom(id).size();
+        Token rotated = rotateToken(id);
+        if (rotated == null) throw new TokenException(TokenException.Reason.NOT_ACTIVE, "The token is revoked or expired, so it can't get a new secret");
+        return new Change(rotated, true, others);
+    }
+
+    /** {@link #revokeToken}, for the same tokens as {@link #rotateAs}. */
+    public synchronized Change revokeAs(String callerId, String salt, String id) throws TokenException {
+        Token token = store.requireManageable(callerId, salt, id);
+        boolean active = !token.revoked;
+        int others = mintedFrom(id).size();
+        if (active) revokeToken(id);
+        return new Change(token, active, others);
+    }
+
+    /** {@link #removeToken}, for the same tokens as {@link #rotateAs}. */
+    public synchronized Change removeAs(String callerId, String salt, String id) throws TokenException {
+        Token token = store.requireManageable(callerId, salt, id);
+        int others = mintedFrom(id).size();
+        removeToken(id);
+        return new Change(token, true, others);
+    }
+
+    /** Every token that goes back to {@code id}, also the ended ones, oldest first. */
+    public List<Token> allMintedFrom(String id) {
+        return store.descendants(id).stream().sorted(java.util.Comparator.comparingLong((Token t) -> t.createdAt).thenComparing(t -> t.id)).toList();
+    }
+
+    /** The usable tokens that {@code id} created, and those that they did. */
+    public List<Token> mintedFrom(String id) {
+        return store.descendants(id).stream().filter(t -> !t.revoked && !t.isExpired()).toList();
+    }
+
+    /** Gives an active token a new secret; its expiry stays. The tokens it created are revoked. Null for an unknown, revoked or expired token. */
     public synchronized Token rotateToken(String id) {
         Token t = store.rotate(id);
         if (t != null) pickups.discard(id);

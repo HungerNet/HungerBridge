@@ -75,6 +75,133 @@ paths:
                     description: What /server/run accepts; null = everything
         default: { $ref: "#/components/responses/Error" }
 
+  /auth/tokens:
+    get:
+      operationId: listTokens
+      summary: The tokens that the one of this request created, and those that they did
+      x-permission: tokens.list
+      responses:
+        "200":
+          description: OK, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, tokens]
+                properties:
+                  ok: { const: true }
+                  tokens:
+                    type: array
+                    items:
+                      type: object
+                      required: [token_id, name, created_by, created_at, expiry, status, permissions]
+                      properties:
+                        token_id: { type: string }
+                        name: { type: [string, "null"] }
+                        created_by: { type: string, description: a token id }
+                        created_at: { type: integer, description: epoch seconds }
+                        expiry: { type: integer, description: "epoch seconds, 0 = never" }
+                        status: { enum: [active, revoked, expired] }
+                        permissions: { type: array, items: { type: string } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createToken
+      summary: Create a token that can do no more than the one of this request
+      description: >
+        The new token has the policy of the one that creates it, shares its rate limit, and is revoked
+        when that one is revoked or gets a new secret. A 403 has the reason permission_not_held,
+        expiry_too_late or too_many_tokens. Unknown fields are a 400.
+      x-permission: tokens.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [permissions]
+              additionalProperties: false
+              properties:
+                permissions:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                  description: Permission nodes or wildcards that the creating token has
+                expiry_seconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 3162240000
+                  description: 0 = never; default is a day, or as long as the creating token if that is less
+                name:
+                  type: string
+                  pattern: "^[A-Za-z0-9_.-]([A-Za-z0-9_. -]{0,62}[A-Za-z0-9_.-])?$"
+                  description: What the token is for, shown in lists
+      responses:
+        "200":
+          description: OK; this is the only time that the secret is shown
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token_id, token_secret, permissions, expiry]
+                properties:
+                  ok: { const: true }
+                  token_id: { type: string }
+                  token_secret: { type: string, pattern: "^[0-9a-f]{64}$" }
+                  permissions: { type: array, items: { type: string } }
+                  expiry: { type: integer, description: "epoch seconds, 0 = never" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth/tokens/rotate:
+    post:
+      operationId: rotateToken
+      summary: Give this token or one that goes back to it a new secret
+      x-permission: tokens.rotate
+      requestBody: { $ref: "#/components/requestBodies/TokenId" }
+      responses:
+        "200":
+          description: OK; this is the only time that the new secret is shown
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token_id, token_secret, permissions, expiry, also_ended]
+                properties:
+                  ok: { const: true }
+                  token_id: { type: string }
+                  token_secret: { type: string, pattern: "^[0-9a-f]{64}$" }
+                  permissions: { type: array, items: { type: string } }
+                  expiry: { type: integer, description: "epoch seconds, 0 = never; as before" }
+                  also_ended: { $ref: "#/components/schemas/AlsoEnded" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth/tokens/revoke:
+    post:
+      operationId: revokeToken
+      summary: End this token or one that goes back to it
+      x-permission: tokens.revoke
+      requestBody: { $ref: "#/components/requestBodies/TokenId" }
+      responses:
+        "200":
+          description: "OK; changed is false if it was revoked already"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenEnded" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth/tokens/remove:
+    post:
+      operationId: removeToken
+      summary: End and delete this token or one that goes back to it
+      x-permission: tokens.revoke
+      requestBody: { $ref: "#/components/requestBodies/TokenId" }
+      responses:
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenEnded" }
+        default: { $ref: "#/components/responses/Error" }
+
   /server/meta:
     get:
       operationId: getMeta
@@ -844,6 +971,18 @@ components:
       description: Resume after this event; takes precedence over history
       schema: { type: string }
 
+  requestBodies:
+    TokenId:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [token_id]
+            additionalProperties: false
+            properties:
+              token_id: { type: string, description: "Its own id, or one from /auth/tokens. Any other is a 404 token_not_found" }
+
   responses:
     Error:
       description: Not done
@@ -884,6 +1023,15 @@ components:
             additionalProperties: { type: integer, minimum: -1, description: other worlds by name }
 
   schemas:
+    AlsoEnded: { type: integer, minimum: 0, description: How many usable tokens that go back to this one ended with it }
+    TokenEnded:
+      type: object
+      required: [ok, changed, token_id, also_ended]
+      properties:
+        ok: { const: true }
+        changed: { type: boolean }
+        token_id: { type: string }
+        also_ended: { $ref: "#/components/schemas/AlsoEnded" }
     Tps: { type: number, minimum: -1, maximum: 20, description: "-1 = unavailable" }
     Text: { type: string, minLength: 1, maxLength: 256, description: plain text }
     NewPlayerUuid:

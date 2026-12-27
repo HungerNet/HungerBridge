@@ -68,7 +68,7 @@ abstract class SseHandler<E extends StreamEvent> extends ApiHandler {
         EventLog.Resume resume = resume(ex.getRequestHeaders().getFirst("Last-Event-ID"), queryParameter(ex, "history"));
         EventLog.Subscription<E> sub;
         try {
-            sub = events.subscribe(resume, HttpUtil.authTokenId(ex));
+            sub = events.subscribe(resume, HttpUtil.authToken(ex).limitId());
         } catch (EventLog.TooManyClientsException e) {
             HttpUtil.error(ex, 503, "too_many_clients", e.getMessage(), config);
             return;
